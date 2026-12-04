@@ -1997,3 +1997,64 @@ body.is-dragging-playlist .tag-chip[data-tag] { border-color: color-mix(in oklab
   :root { transition: none; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
 }
+
+/* ---- Music Together ------------------------------------------------------------------------- */
+
+/* A dot under the top bar's button while in a session. */
+#b-together { position: relative; }
+#b-together::after {
+  content: '';
+  position: absolute;
+  bottom: 4px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--accent);
+  scale: 0;
+  transition: scale 0.3s var(--ease);
+}
+#b-together.is-live::after { scale: 1; }
+
+/* Listening along, the host steers: the controls that would steer are dimmed (pressed, they say why). */
+body.is-following :is(#b-prev, #b-next, #b-shuffle, #b-repeat, #seek) { opacity: 0.4; }
+body.is-following :is(.q-remove, #b-clear) { display: none; }
+
+.together .set-main { max-width: 680px; }
+.tg-field { width: 100%; }
+.together .set-row.is-stack > .set-ctl { align-self: stretch; }
+.tg-join { display: flex; gap: 10px; align-items: center; width: 100%; }
+.tg-join .tg-field { flex: 1; min-width: 0; }
+.tg-code {
+  font: 600 clamp(18px, 3.2vw, 26px)/1.2 var(--display);
+  letter-spacing: 0.06em;
+  color: var(--ink);
+  user-select: all;
+  overflow-wrap: anywhere;
+}
+.tg-relays { display: inline-flex; align-items: center; gap: 7px; }
+.tg-relays::before { content: ''; width: 7px; height: 7px; border-radius: 50%; background: var(--dim); flex: none; }
+.tg-relays.is-on::before { background: var(--accent); }
+.tg-people { display: grid; gap: 10px; }
+.tg-people li { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.tg-avatar {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--accent) 22%, transparent);
+  color: var(--ink);
+  font-weight: 700;
+  font-size: 13.5px;
+}
+.tg-name { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tg-badge { margin-left: 8px; padding: 1px 8px; border-radius: 9px; background: var(--hover); color: var(--dim); font-size: 11.5px; font-weight: 600; }
+.tg-services { display: inline-flex; gap: 8px; color: var(--dim); }
+.tg-service { display: grid; place-items: center; width: 16px; height: 16px; }
+.tg-service svg { width: 16px; height: 16px; }
+.tg-now { justify-content: flex-start; }
+.tg-now .cover { flex: none; width: 56px; height: 56px; border-radius: 8px; }
+.tg-via { margin-top: 6px !important; color: var(--ink) !important; }
+.tg-via.is-missing { color: var(--dim) !important; }
+.tg-empty { padding: 2px 0; }

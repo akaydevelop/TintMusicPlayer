@@ -262,6 +262,33 @@ Covers of Apple Music songs are public links Discord can load. For files on this
 the album up by name in Apple's public iTunes Search service and uses that cover. If no confident
 match is found the status goes out without one.
 
+## Music Together
+
+Listening at the same moment as friends on other PCs (the people button in the top bar). One
+person starts a session and gets an invite code (five groups of five letters and numbers), which
+the others paste into the Music Together page or straight into the search box; a
+`tint://together/<code>` link opens it too. The host steers: whatever they play, pause, skip or
+jump to, everyone hears. The others can't steer, but Play, Play next and Add to queue anywhere in
+Tint send songs to the host's queue ("Play next" ones line up in the order they were sent). A
+guest can pause on their own and press play to catch up again.
+
+Everyone plays each song through what they have (`together.js`): the very same song when they
+have the service the host plays it from; else a file on their PC that is the same recording; else
+the same recording on a service they have, looked up by its ISRC first (Apple Music and Spotify
+both give one) and otherwise by title, artist and length (`match.js`). Someone with none of those
+sits that song out and joins in again with the next one. Guests stay within a moment of the host:
+the host says where it is and when, guests work out how far their clock is from the host's (by
+pinging it) and jump when they are more than 0.7 seconds out. While following, a guest's own
+queue is set aside, and it comes back when they leave.
+
+There is no server of Tint's. Messages go through public Nostr relays (`relay.js`; five at once,
+so one going down doesn't matter) as ephemeral events, which relays pass on and don't keep. The
+code is the whole secret: the tag the session's messages are filed under and the AES-GCM key
+that seals them are both derived from it, so a relay sees only unreadable blobs under a
+meaningless tag. Relays require events to be signed (BIP-340 Schnorr, which Web Crypto lacks), so
+`wwwroot\vendor\noble-secp256k1.js` is the audited noble library, vendored, signing with a
+throwaway key made for each session.
+
 ## How it is put together
 
 - `src\` holds what both builds share: a loopback HTTP server (`LocalServer.cs`) that serves the

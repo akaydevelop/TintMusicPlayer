@@ -15,6 +15,8 @@ import * as played from './history.js';
 import { initDeck, themeNow } from './deck.js';
 import { initPresence } from './presence.js';
 import { initSystem } from './system.js';
+import * as together from './together.js';
+import { codeIn, showCode } from './relay.js';
 import { routes, notePasted, playlistPanel } from './views.js';
 import { get, post } from './api.js';
 
@@ -71,6 +73,7 @@ function show() {
   moveInk();
   $('b-settings').classList.toggle('is-here', route.name === 'settings');
   $('b-lyrics').classList.toggle('is-here', route.name === 'lyrics');
+  $('b-together').classList.toggle('is-here', route.name === 'together');
   // The welcome is a page of its own: nothing to search or browse to until it is answered.
   document.body.classList.toggle('is-welcoming', route.name === 'welcome');
   $('b-back').disabled = !(window.navigation?.canGoBack ?? history.length > 1);
@@ -145,6 +148,8 @@ function initBar() {
   $('b-back').innerHTML = icon('back');
   $('tab-start').innerHTML = icon('home');
   $('b-mini').innerHTML = icon('mini');
+  $('b-together').innerHTML = icon('users');
+  together.onChange(() => $('b-together').classList.toggle('is-live', !!together.session.role));
   $('b-settings').innerHTML = icon('settings');
   $('search-icon').innerHTML = icon('search');
 
@@ -153,6 +158,14 @@ function initBar() {
 
   const search = debounce(() => {
     const raw = searchBox.value.trim();
+    // A Music Together invite pasted here opens the page to join it.
+    const invite = codeIn(raw);
+    if (invite) {
+      searchBox.value = '';
+      searchBox.blur();
+      location.hash = '#/together/' + showCode(invite);
+      return;
+    }
     if (openMusicLink(raw, { fromSearch: true })) return;
     const target = '#/search/' + encodeURIComponent(raw);
     // Typing refines one search; it shouldn't leave a trail of history entries.
@@ -295,6 +308,11 @@ function isMusicLink(raw) {
 function handleExternalLink(raw) {
   const url = (raw || '').trim();
   if (!url) return;
+  const invite = codeIn(url);
+  if (invite) {
+    location.hash = '#/together/' + showCode(invite);
+    return;
+  }
   if (!isMusicLink(url)) {
     toast('Only Spotify, Apple Music, and YouTube Music links can be opened.', { ms: 4000 });
     return;
@@ -387,6 +405,7 @@ async function boot() {
   await prefs.load().catch(() => {});
   initPresence();
   initSystem();
+  together.initTogether();
   player.restore();
   await themeNow();
 
@@ -424,6 +443,6 @@ async function boot() {
 }
 
 // A handle for poking at the app from DevTools.
-window.tint = { player, apple, youtube, spotify, library, prefs, update, collection, likes, backup };
+window.tint = { player, apple, youtube, spotify, library, prefs, update, collection, likes, backup, together };
 
 boot();

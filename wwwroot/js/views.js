@@ -19,6 +19,7 @@ import { prefs, save as savePrefs } from './prefs.js';
 import { LANGUAGES, lyricsFor, translationOf } from './lyrics.js';
 import { hasJapanese, romanize } from './romaji.js';
 import { profile as artistProfile, artistHref } from './artist.js';
+import { togetherView } from './together-view.js';
 
 const ROW = 52;
 
@@ -3754,4 +3755,5 @@ export const routes = {
   'artist/s': artistView('s'),
   'playlist/t': tintPlaylistView,
   welcome: welcomeView,
+  together: togetherView,
 };

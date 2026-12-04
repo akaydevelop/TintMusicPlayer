@@ -264,6 +264,7 @@ function toSong(r) {
     discNo: a.discNumber || 1,
     art: artOf(a.artwork),
     explicit: a.contentRating === 'explicit',
+    isrc: a.isrc || null,
     playable: !!play,
     reason: play ? null : "This song isn't available to stream.",
   };
@@ -612,6 +613,12 @@ export async function search(term) {
 
 /** The same recording as `song` (a song from somewhere else) in Apple Music's catalog, or null. */
 export async function findSong(song) {
+  // A recording has the same ISRC on every service that lists it, so that is asked first.
+  if (song.isrc) {
+    const same = await call('/v1/catalog/{{storefrontId}}/songs', { 'filter[isrc]': song.isrc })
+      .then((res) => (res.data || []).map(toSong).filter((found) => found.playable), () => []);
+    if (same.length) return bestMatch(song, same) || same[0];
+  }
   const res = await call('/v1/catalog/{{storefrontId}}/search', { term: `${song.title} ${song.artist}`.trim(), types: 'songs', limit: 15 });
   return bestMatch(song, (res.results?.songs?.data || []).map(toSong).filter((found) => found.playable));
 }

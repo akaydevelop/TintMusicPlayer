@@ -226,6 +226,7 @@ function toTrack(t, albumFallback = null) {
     discNo: t.disc_number || 1,
     art: pickArt(alb?.images) || pickArt(t.images) || null,
     explicit: !!t.explicit,
+    isrc: t.external_ids?.isrc || null,
     playable: t.is_playable !== false && !t.is_local,
     reason: t.is_local ? 'Local Spotify files cannot be streamed here.' : t.is_playable === false ? "This song isn't available in your region." : null,
   };
@@ -615,6 +616,12 @@ export async function artist(id) {
 
 export async function findSong(target) {
   if (!isSignedIn() || !target?.title) return null;
+  // A recording has the same ISRC on every service that lists it, so that is asked first.
+  if (target.isrc) {
+    const data = await api(`/search?q=${encodeURIComponent('isrc:' + target.isrc)}&type=track&limit=5`).catch(() => null);
+    const same = (data?.tracks?.items || []).map((t) => toTrack(t)).filter((t) => t?.playable);
+    if (same.length) return bestMatch(target, same) || same[0];
+  }
   const q = `${target.title} ${target.artist || ''}`.trim();
   const res = await search(q).catch(() => null);
   return res?.songs?.length ? bestMatch(target, res.songs) : null;

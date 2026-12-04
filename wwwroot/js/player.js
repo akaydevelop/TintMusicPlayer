@@ -149,7 +149,7 @@ function fail(my, message, { skip = true, last = false } = {}) {
   if (my !== session || seeking === my) return;
   // Before giving up on a song, see whether the other service has it.
   const track = current();
-  if (!last && track && otherService(track) && !sought.has(track)) return playElsewhere(my, track, message, { skip });
+  if (!last && track && !track.nowhere && otherService(track) && !sought.has(track)) return playElsewhere(my, track, message, { skip });
   state.loading = false;
   state.playing = false;
   state.error = message;
@@ -594,6 +594,14 @@ function finished() {
 }
 
 function advance(auto) {
+  if (guarded(auto ? 'ended' : 'advance')) {
+    if (auto) {
+      state.playing = false;
+      state.loading = false;
+      emit('state');
+    }
+    return;
+  }
   if (auto && state.repeat === 'one') return start(state.index);
   let next = state.index + 1;
   if (next >= state.queue.length) {
@@ -612,14 +620,19 @@ function advance(auto) {
   start(next, { skip: !auto });
 }
 
-export const next = () => advance(false);
+export function next() {
+  if (guarded('next')) return;
+  advance(false);
+}
 
 export function prev() {
+  if (guarded('prev')) return;
   if (state.time > 3 || state.index <= 0) return seek(0);
   start(state.index - 1, { skip: true });
 }
 
 export function toggle() {
+  if (guarded('toggle')) return;
   const track = current();
   if (!track) return;
   if (!engine || state.error) return start(state.index, { fadeUp: true });
@@ -684,6 +697,7 @@ export function toggle() {
 }
 
 export function seek(seconds) {
+  if (guarded('seek', seconds)) return;
   seconds = Math.max(0, Math.min(seconds, Math.max(0, state.duration - 0.25)));
   if (engine === 'local') audio.currentTime = seconds;
   else if (engine === 'page') tellPage({ do: 'seek', at: seconds });
@@ -698,6 +712,7 @@ export function seek(seconds) {
 }
 
 export function jumpTo(index) {
+  if (guarded('jump', state.queue[index])) return;
   if (index >= 0 && index < state.queue.length) start(index, { skip: true });
 }
 
@@ -712,8 +727,9 @@ function shuffled(list) {
   return out;
 }
 
-/** Replaces the queue with `tracks` and plays from `startIndex`. */
-export function playList(tracks, startIndex = 0, { shuffle = null } = {}) {
+/** Replaces the queue with `tracks` and plays from `startIndex` (or only loads it, without `autoplay`). */
+export function playList(tracks, startIndex = 0, { shuffle = null, autoplay = true } = {}) {
+  if (guarded('playList', tracks, startIndex)) return;
   const wanted = tracks[startIndex];
   tracks = tracks.filter((t) => t.playable !== false || t === wanted);
   if (!tracks.length) return;
@@ -729,16 +745,17 @@ export function playList(tracks, startIndex = 0, { shuffle = null } = {}) {
     const lead = shuffle === true ? shuffled(tracks) : [first, ...shuffled(rest)];
     state.queue = lead;
     emit('queue');
-    start(0, { skip: true });
+    start(0, { skip: true, autoplay });
   } else {
     unshuffled = null;
     state.queue = tracks.slice();
     emit('queue');
-    start(tracks.indexOf(first), { skip: true });
+    start(tracks.indexOf(first), { skip: true, autoplay });
   }
 }
 
 export function playNext(tracks) {
+  if (guarded('playNext', tracks)) return;
   tracks = tracks.filter((t) => t.playable !== false);
   if (!tracks.length) return;
   if (!state.queue.length) return playList(tracks, 0);
@@ -749,6 +766,7 @@ export function playNext(tracks) {
 }
 
 export function addToQueue(tracks) {
+  if (guarded('addToQueue', tracks)) return;
   tracks = tracks.filter((t) => t.playable !== false);
   if (!tracks.length) return;
   if (!state.queue.length) return playList(tracks, 0);
@@ -759,6 +777,7 @@ export function addToQueue(tracks) {
 }
 
 export function removeAt(index) {
+  if (guarded('remove', index)) return;
   if (index === state.index || index < 0 || index >= state.queue.length) return;
   const [gone] = state.queue.splice(index, 1);
   if (unshuffled) {
@@ -772,6 +791,7 @@ export function removeAt(index) {
 
 /** Drops everything waiting after the current song. */
 export function clearUpcoming() {
+  if (guarded('clear')) return;
   const kept = state.queue.slice(0, state.index + 1);
   if (unshuffled) unshuffled = unshuffled.filter((t) => kept.includes(t));
   state.queue = kept;
@@ -780,6 +800,7 @@ export function clearUpcoming() {
 }
 
 export function setShuffle(on) {
+  if (guarded('shuffle', on)) return;
   if (on === state.shuffle) return;
   state.shuffle = on;
   const now = current();
@@ -799,6 +820,7 @@ export function setShuffle(on) {
 }
 
 export function cycleRepeat() {
+  if (guarded('repeat')) return;
   state.repeat = state.repeat === 'off' ? 'all' : state.repeat === 'all' ? 'one' : 'off';
   emit('modes');
   save();
@@ -812,6 +834,55 @@ export function setVolume(volume, { muted = false } = {}) {
   spotifyGain.apply();
   if (engine === 'page') tellPage({ do: 'volume', level: level() });
   emit('volume');
+  save();
+}
+
+// ---- Music Together ----------------------------------------------------------------------------
+// While listening along to someone else's session, together.js decides what the controls do:
+// `guard(action, ...details)` answers true when it has dealt with the action itself.
+
+let guard = null;
+export const setGuard = (fn) => { guard = fn; };
+const guarded = (action, ...details) => !!guard?.(action, ...details);
+
+/** Stops whatever is sounding, without moving through the queue. */
+export function halt() {
+  ++session; // a song still starting gives up
+  blend = 0;
+  pausing = false;
+  clearTimeout(pageTimer);
+  hushOthers(null);
+  engine = null;
+  state.playing = false;
+  state.loading = false;
+  emit('state');
+}
+
+/** Puts `tracks` in line after the current song, in place of whatever was there. */
+export function replaceUpcoming(tracks) {
+  state.queue = [...state.queue.slice(0, state.index + 1), ...tracks];
+  unshuffled = null;
+  emit('queue');
+  save();
+}
+
+/** What the queue and modes are now, to put back later with reinstate(). */
+export function snapshot() {
+  return { queue: state.queue.slice(), index: state.index, shuffle: state.shuffle, repeat: state.repeat, unshuffled: unshuffled?.slice() || null };
+}
+
+/** Puts back a snapshot(), stopped on the song that was current then. */
+export function reinstate(snap) {
+  halt();
+  state.queue = snap.queue;
+  state.index = snap.index;
+  state.shuffle = snap.shuffle;
+  state.repeat = snap.repeat;
+  unshuffled = snap.unshuffled;
+  state.time = 0;
+  state.error = null;
+  state.duration = current()?.duration || 0;
+  emit('queue'); emit('track'); emit('modes'); emit('time');
   save();
 }
 
@@ -830,6 +901,8 @@ const STORE = 'tint.player';
 let saveTimer = 0;
 
 function save() {
+  // Listening along, the queue is someone else's: what was saved before stays saved.
+  if (guarded('save')) return;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
     // Keep the saved queue to a sensible size around the current song.

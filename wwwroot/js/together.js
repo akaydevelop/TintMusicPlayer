@@ -1,0 +1,628 @@
+// Music Together: listening along with friends on other PCs, at the same moment, each through the
+// services they have. One person hosts: whatever they play, everyone in the session hears. The
+// others (guests) can add songs to the host's queue, but the host alone steers playback.
+//
+// A song travels as a description: title, artist, length, its ISRC when known, and its id on the
+// service it came from. Each guest plays it the best way it can:
+//   1. the very same song, when it has the service the host is playing from;
+//   2. else a file on this PC that is the same recording;
+//   3. else the same recording found on a service it has (ISRC first, then title, artist and length).
+// When none of those has it, that guest sits the song out and joins in again with the next one.
+//
+// Keeping in time: the host says where it is in the song and when it said so (by its clock). Each
+// guest works out how far its clock is from the host's (by pinging it, as NTP does), so it knows
+// where the host is right now, and jumps there when it has drifted more than a moment away.
+
+import * as player from './player.js';
+import * as apple from './apple.js';
+import * as youtube from './youtube.js';
+import * as spotify from './spotify.js';
+import { local } from './library.js';
+import { prefs } from './prefs.js';
+import { bestMatch } from './match.js';
+import { toast } from './ui.js';
+import { openRoom, newCode } from './relay.js';
+
+const NAME_KEY = 'tint.together.name';
+const UPCOMING = 25;       // how many of the host's next songs are shared
+const BEAT_MS = 6000;      // how often the host says where it is, even when nothing changed
+const HELLO_MS = 20000;    // how often a guest says it is still there
+const GONE_MS = 65000;     // a guest not heard from in this long has left
+const JOIN_WAIT_MS = 20000;
+const HOST_QUIET_MS = 25000;
+const HOST_GONE_MS = 180000;
+const PING_MS = 30000;
+const DRIFT = 0.7;         // seconds out of step before a guest jumps to where the host is
+const SEEK_LEAD = 0.25;    // a jump lands this far ahead, for the time the jump itself takes
+const SETTLE_MS = 4000;    // after a jump, how long before checking again
+
+const SERVICE_NAMES = { apple: 'Apple Music', youtube: 'YouTube Music', spotify: 'Spotify', pc: 'this PC' };
+
+/**
+ * Everything the Music Together page shows. `role`: null, 'joining', 'host' or 'guest'.
+ * `people`: everyone else in the session, as [{ id, name, services, host }].
+ * `now` (guest): the host's song and how this PC is playing it ({ via, service } or null while it is being looked for).
+ */
+export const session = {
+  role: null,
+  code: null,
+  relays: 0,
+  people: [],
+  hostName: '',
+  hostQuiet: false,
+  now: null,
+  upcoming: [],
+  via: null,
+  detached: false,
+  waiting: false,
+};
+
+const listeners = new Set();
+export const onChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+const changed = () => listeners.forEach((fn) => fn());
+
+let room = null;
+let timers = [];
+let inside = false; // Music Together itself is working the player, so the guard lets it through
+
+/** Does `fn` with the player, past the guard that stops a guest's own controls. */
+function quietly(fn) {
+  inside = true;
+  try { return fn(); } finally { inside = false; }
+}
+
+// ---- who this is --------------------------------------------------------------------------------
+
+export function myName() {
+  try {
+    const saved = localStorage.getItem(NAME_KEY);
+    if (saved) return saved;
+  } catch { /* no storage: fall through */ }
+  return spotify.getStatus()?.user || '';
+}
+
+export function setMyName(name) {
+  try { localStorage.setItem(NAME_KEY, clip(name, 40)); } catch { /* not remembered this time */ }
+}
+
+const shownName = () => myName().trim() || 'A friend';
+
+/** The services this PC can play from, best first (the main service leads). */
+function services() {
+  const have = { apple: apple.isSignedIn(), spotify: spotify.isSignedIn(), youtube: youtube.isReady() };
+  return [prefs.mainService, 'apple', 'spotify', 'youtube'].filter((s, i, all) => have[s] && all.indexOf(s) === i);
+}
+
+const servicesShown = () => [...services(), ...(local.tracks.length ? ['pc'] : [])];
+
+// ---- songs on the wire --------------------------------------------------------------------------
+
+const clip = (text, max = 300) => String(text ?? '').slice(0, max);
+const ID = {
+  apple: /^\d{1,15}$/,
+  youtube: /^[\w-]{11}$/,
+  spotify: /^[A-Za-z0-9]{22}$/,
+  isrc: /^[A-Z0-9]{12}$/i,
+};
+const valid = (kind, value) => (typeof value === 'string' && ID[kind].test(value) ? value : undefined);
+
+/** A song as sent to the others: enough to find it anywhere, nothing that only makes sense on this PC. */
+function toWire(track) {
+  if (!track) return null;
+  const url = track.art?.url;
+  return {
+    key: clip(track.id, 120),
+    title: clip(track.title),
+    artist: clip(track.artist),
+    album: clip(track.album),
+    duration: Math.round((track.duration || 0) * 10) / 10,
+    explicit: !!track.explicit,
+    isrc: valid('isrc', track.isrc),
+    from: track.source,
+    apple: valid('apple', track.appleId),
+    youtube: valid('youtube', track.youtubeId),
+    spotify: valid('spotify', track.spotifyId),
+    // Covers of files on this PC are served by this PC alone, so those go without.
+    art: typeof url === 'string' && url.startsWith('https://') ? { url: clip(url, 600), bg: clip(track.art.bg, 12), fg: clip(track.art.fg, 12) } : null,
+  };
+}
+
+/** A song that came over the wire, checked and tidied, since anyone holding the code can send anything. */
+function fromWire(w) {
+  if (!w || typeof w !== 'object' || !w.title) return null;
+  const url = w.art?.url;
+  return {
+    key: clip(w.key, 120),
+    title: clip(w.title),
+    artist: clip(w.artist),
+    album: clip(w.album),
+    duration: Number(w.duration) > 0 ? Math.min(Number(w.duration), 36000) : 0,
+    explicit: !!w.explicit,
+    isrc: valid('isrc', w.isrc) || null,
+    from: ['apple', 'youtube', 'spotify', 'local'].includes(w.from) ? w.from : 'other',
+    apple: valid('apple', w.apple),
+    youtube: valid('youtube', w.youtube),
+    spotify: valid('spotify', w.spotify),
+    art: typeof url === 'string' && url.startsWith('https://') ? { url: clip(url, 600), bg: clip(w.art.bg, 12), fg: clip(w.art.fg, 12) } : null,
+  };
+}
+
+/** What the queue shows for one of the host's songs still to come (never played as it is). */
+const placeholder = (w) => ({
+  id: 'together:' + w.key, source: 'together', title: w.title, artist: w.artist, album: w.album,
+  duration: w.duration, art: w.art, explicit: w.explicit,
+});
+
+const found = new Map(); // a song's description -> Promise of { track, via, service } or null
+
+/** How this PC can play a song described on the wire (see the top of this file), or null. */
+function resolve(w) {
+  const key = [w.from, w.apple, w.youtube, w.spotify, w.isrc, w.title, w.artist, w.duration].join('\u0001');
+  if (!found.has(key)) found.set(key, look(w).catch(() => null));
+  return found.get(key);
+}
+
+async function look(w) {
+  const base = {
+    title: w.title, artist: w.artist, album: w.album, duration: w.duration, explicit: w.explicit,
+    isrc: w.isrc, art: w.art, playable: true, trackNo: 0, discNo: 1,
+  };
+  const order = services();
+  for (const service of order) {
+    if (service === 'apple' && w.apple) return { via: 'same', service, track: { ...base, id: 'a:' + w.apple, source: 'apple', appleId: w.apple } };
+    if (service === 'spotify' && w.spotify) return { via: 'same', service, track: { ...base, id: 's:' + w.spotify, source: 'spotify', spotifyId: w.spotify } };
+    if (service === 'youtube' && w.youtube) return { via: 'same', service, track: { ...base, id: 'y:' + w.youtube, source: 'youtube', youtubeId: w.youtube } };
+  }
+  const file = bestMatch(w, local.tracks.filter((t) => t.playable !== false));
+  if (file) return { via: 'file', service: 'pc', track: file };
+  const finders = { apple, spotify, youtube };
+  for (const service of order) {
+    const match = await finders[service].findSong(base).catch(() => null);
+    if (match) return { via: 'match', service, track: match };
+  }
+  return null;
+}
+
+// ---- clocks and positions -----------------------------------------------------------------------
+
+// Where the player is, worked out between its reports (it reports a few times a second at most).
+// Counted on from the last report only while it was playing then, so a pause doesn't add its length.
+let mark = { time: 0, at: 0, running: false };
+const remark = () => { mark = { time: player.state.time, at: performance.now(), running: player.state.playing }; };
+const position = () => mark.time + (mark.running ? (performance.now() - mark.at) / 1000 : 0);
+
+// The host's clock minus this PC's, from the ping with the quickest round trip lately.
+let offset = 0;
+let samples = [];
+
+// ---- the room -----------------------------------------------------------------------------------
+
+async function open(code, onMessage) {
+  // A room that has been left can still hear something before it closes; only the current one counts.
+  const opened = await openRoom(code, {
+    onMessage: (message, from) => { if (room === opened) onMessage(message, from); },
+    onStatus: (n) => { if (room === opened) { session.relays = n; changed(); } },
+  });
+  room = opened;
+  session.code = code;
+}
+
+function every(ms, fn) { timers.push(setInterval(fn, ms)); }
+
+function reset() {
+  timers.forEach(clearInterval);
+  timers = [];
+  room?.close();
+  room = null;
+  found.clear();
+  samples = [];
+  offset = 0;
+  Object.assign(session, {
+    role: null, code: null, relays: 0, people: [], hostName: '', hostQuiet: false,
+    now: null, upcoming: [], via: null, detached: false, waiting: false,
+  });
+  hostId = null;
+  shared = null;
+  turnShown = null;
+  knownRev = null;
+  document.body.classList.remove('is-following');
+}
+
+const send = (message) => room?.send(message).catch(() => {});
+
+// ---- hosting ------------------------------------------------------------------------------------
+
+let turn = 0;          // counts the songs the host has started, so guests notice a new one (even the same song again)
+let rev = 0;           // counts full updates; beats carry it, so a guest that missed one knows to ask again
+const guests = new Map(); // id -> { name, services, seen }
+let suggested = new WeakSet(); // songs in the host's queue that guests added
+
+/** Starts a session with this PC as the host. Resolves with the invite code. */
+export async function host() {
+  if (session.role) leave();
+  await open(newCode(), hostHears);
+  session.role = 'host';
+  turn++;
+  every(BEAT_MS, () => {
+    for (const [id, guest] of guests) {
+      if (Date.now() - guest.seen > GONE_MS) { guests.delete(id); toast(`${guest.name} left Music Together.`); }
+    }
+    listPeople();
+    tell({ beat: true });
+  });
+  tell();
+  changed();
+  return session.code;
+}
+
+function listPeople() {
+  session.people = [...guests].map(([id, g]) => ({ id, name: g.name, services: g.services, host: false }));
+  changed();
+}
+
+const tellSoon = (() => {
+  let timer = 0;
+  return () => { clearTimeout(timer); timer = setTimeout(() => tell(), 250); };
+})();
+
+/** Tells everyone what is playing. A beat leaves out what hasn't changed (the songs coming up, who is here). */
+function tell({ beat = false } = {}) {
+  if (session.role !== 'host') return;
+  const { state } = player;
+  const message = {
+    type: 'state',
+    turn,
+    track: toWire(player.current()),
+    playing: state.playing,
+    loading: state.loading,
+    position: Math.round(position() * 1000) / 1000,
+    at: Date.now(),
+    host: shownName(),
+    rev: beat ? rev : ++rev,
+  };
+  if (!beat) {
+    message.upcoming = state.queue.slice(state.index + 1, state.index + 1 + UPCOMING).map(toWire);
+    message.people = [
+      { id: 'host', name: shownName(), services: servicesShown(), host: true },
+      ...session.people.map(({ id, name, services: s }) => ({ id, name, services: s })),
+    ];
+  }
+  send(message);
+}
+
+async function hostHears(message, from) {
+  if (session.role !== 'host' || !message || typeof message !== 'object') return;
+  const guest = guests.get(from);
+  if (guest) guest.seen = Date.now();
+
+  if (message.type === 'hello') {
+    const name = clip(message.name, 40) || 'A friend';
+    const list = Array.isArray(message.services) ? message.services.filter((s) => SERVICE_NAMES[s]).slice(0, 4) : [];
+    if (!guest) toast(`${name} joined Music Together.`);
+    guests.set(from, { name, services: list, seen: Date.now() });
+    listPeople();
+    tellSoon();
+  } else if (message.type === 'ping') {
+    send({ type: 'pong', to: from, id: clip(message.id, 20), t0: Number(message.t0) || 0, t1: Date.now() });
+  } else if (message.type === 'bye') {
+    if (guest) { guests.delete(from); toast(`${guest.name} left Music Together.`); listPeople(); tellSoon(); }
+  } else if (message.type === 'suggest' && guest) {
+    const songs = (Array.isArray(message.tracks) ? message.tracks : []).slice(0, 50).map(fromWire).filter(Boolean);
+    const results = await Promise.all(songs.map(resolve));
+    const tracks = results.filter(Boolean).map((r) => ({ ...r.track }));
+    if (session.role !== 'host') return;
+    const missing = songs.length - tracks.length;
+    if (tracks.length) {
+      tracks.forEach((t) => suggested.add(t));
+      if (message.mode === 'end') player.addToQueue(tracks);
+      else {
+        // "Play next" from several people lines up in the order they asked, after the current song.
+        const { queue, index } = player.state;
+        let at = index + 1;
+        while (at < queue.length && suggested.has(queue[at])) at++;
+        if (!queue.length) player.playList(tracks, 0);
+        else {
+          queue.splice(at, 0, ...tracks);
+          player.replaceUpcoming(queue.slice(index + 1));
+        }
+      }
+      toast(tracks.length === 1 ? `${guest.name} added "${tracks[0].title}".` : `${guest.name} added ${tracks.length} songs.`);
+    }
+    if (missing) {
+      const what = songs.length === 1 ? `"${songs[0].title}" isn't` : `${missing} of those songs aren't`;
+      send({ type: 'note', to: from, text: `${what} on ${shownName()}'s services, so it wasn't added.` });
+    }
+  }
+}
+
+// ---- listening along ----------------------------------------------------------------------------
+
+let hostId = null;
+let shared = null;     // the host's latest state: { turn, track, playing, loading, position, at }
+let turnShown = null;  // the host's song this PC is playing (its turn)
+let before = null;     // this PC's own queue, put back on leaving
+let settleUntil = 0;
+let lastHeard = 0;
+let knownRev = null;   // the host's last full update this PC has
+let askedAt = 0;
+
+/** Joins the session an invite code names. */
+export async function join(code) {
+  if (session.role) leave();
+  session.role = 'joining';
+  changed();
+  await open(code, guestHears);
+  const hello = () => send({ type: 'hello', name: shownName(), services: servicesShown() });
+  hello();
+  every(HELLO_MS, hello);
+  every(PING_MS, ping);
+  every(2500, () => {
+    if (session.role === 'joining') return;
+    const quiet = Date.now() - lastHeard;
+    if (quiet > HOST_GONE_MS) { toast(`Lost touch with ${session.hostName}'s session.`); leave(); return; }
+    if ((quiet > HOST_QUIET_MS) !== session.hostQuiet) { session.hostQuiet = !session.hostQuiet; changed(); }
+    keepInStep();
+  });
+  const mine = room;
+  setTimeout(() => {
+    if (room === mine && session.role === 'joining') {
+      toast('No one is hosting with that code right now. Check it, or ask for a new one.', { ms: 6000 });
+      leave();
+    }
+  }, JOIN_WAIT_MS);
+}
+
+function ping() {
+  if (session.role === 'guest' || session.role === 'joining') send({ type: 'ping', id: Math.random().toString(36).slice(2, 10), t0: Date.now() });
+}
+
+function guestHears(message, from) {
+  if (!message || typeof message !== 'object') return;
+  if (message.to && message.to !== room?.me) return;
+  if (hostId && from !== hostId && ['state', 'pong', 'end'].includes(message.type)) return;
+
+  if (message.type === 'state') {
+    if (!hostId) {
+      // The first word from the host: this PC is in.
+      hostId = from;
+      before = player.snapshot();
+      session.role = 'guest';
+      document.body.classList.add('is-following');
+      toast(`Listening with ${clip(message.host, 40) || 'a friend'}.`);
+      for (let i = 0; i < 3; i++) setTimeout(ping, i * 900);
+    }
+    lastHeard = Date.now();
+    session.hostQuiet = false;
+    session.hostName = clip(message.host, 40) || 'A friend';
+    shared = {
+      turn: Number(message.turn) || 0,
+      track: fromWire(message.track),
+      playing: !!message.playing,
+      loading: !!message.loading,
+      position: Math.max(0, Number(message.position) || 0),
+      at: Number(message.at) || Date.now(),
+    };
+    if (Array.isArray(message.people)) {
+      session.people = message.people.slice(0, 30).map((p) => ({
+        id: clip(p.id, 80), name: clip(p.name, 40) || 'A friend', host: !!p.host,
+        services: Array.isArray(p.services) ? p.services.filter((s) => SERVICE_NAMES[s]).slice(0, 4) : [],
+      })).filter((p) => p.id !== room?.me);
+    }
+    // A relay can lose a message. A beat from a newer full update than the one here means one was
+    // lost, so hello is said again, which the host answers with everything.
+    if (Array.isArray(message.upcoming)) knownRev = message.rev;
+    else if (message.rev !== knownRev && Date.now() - askedAt > 5000) {
+      askedAt = Date.now();
+      send({ type: 'hello', name: shownName(), services: servicesShown() });
+    }
+    if (Array.isArray(message.upcoming)) {
+      session.upcoming = message.upcoming.slice(0, UPCOMING).map(fromWire).filter(Boolean);
+      if (turnShown === shared.turn) showUpcoming();
+      session.upcoming.slice(0, 2).forEach(resolve); // looked for ahead, so they start without a wait
+    }
+    session.now = shared.track;
+    follow();
+    keepInStep();
+    changed();
+  } else if (message.type === 'pong') {
+    const t3 = Date.now();
+    const t0 = Number(message.t0), t1 = Number(message.t1);
+    if (!t0 || !t1 || t3 < t0) return;
+    samples = [...samples, { rtt: t3 - t0, offset: t1 - (t0 + (t3 - t0) / 2) }].slice(-6);
+    offset = samples.reduce((best, s) => (s.rtt < best.rtt ? s : best)).offset;
+  } else if (message.type === 'note') {
+    toast(clip(message.text, 200), { ms: 6000 });
+  } else if (message.type === 'end') {
+    toast(`${session.hostName || 'The host'} ended Music Together.`);
+    leave({ quiet: true });
+  }
+}
+
+let lastUpcoming = '';
+
+function showUpcoming() {
+  const keys = session.upcoming.map((w) => w.key).join('\n');
+  if (keys === lastUpcoming) return;
+  lastUpcoming = keys;
+  quietly(() => player.replaceUpcoming(session.upcoming.map(placeholder)));
+}
+
+/** Plays the host's song, when it is a new one. */
+async function follow() {
+  if (!shared || shared.turn === turnShown) return;
+  const my = shared.turn;
+  turnShown = my;
+  lastUpcoming = '';
+  session.via = null;
+  session.waiting = false;
+  changed();
+  const wanted = shared.track;
+  if (!wanted) {
+    quietly(() => player.halt());
+    return;
+  }
+  const result = await resolve(wanted);
+  if (session.role !== 'guest' || shared?.turn !== my) return;
+  const upcoming = session.upcoming.map(placeholder);
+  lastUpcoming = session.upcoming.map((w) => w.key).join('\n');
+  session.via = result ? { via: result.via, service: result.service } : { via: 'none' };
+  if (result) {
+    const autoplay = (shared.playing || shared.loading) && !session.detached;
+    quietly(() => player.playList([{ ...result.track }, ...upcoming], 0, { shuffle: false, autoplay }));
+  } else {
+    quietly(() => {
+      player.halt();
+      player.playList([{
+        ...placeholder(wanted), playable: false, nowhere: true,
+        reason: `"${wanted.title}" isn't on your services or this PC. You'll join in again with the next song.`,
+      }, ...upcoming], 0, { shuffle: false });
+    });
+  }
+  changed();
+}
+
+/** Where the host is in its song right now, by this PC's clock. */
+function hostPosition() {
+  if (!shared.playing) return shared.position;
+  return shared.position + (Date.now() + offset - shared.at) / 1000;
+}
+
+/** Plays, pauses or jumps so this PC sounds where the host does. */
+function keepInStep() {
+  if (session.role !== 'guest' || !shared || session.detached || turnShown !== shared.turn) return;
+  // While the host's new song is being looked for, the one loaded is still the last one.
+  if (!session.via || session.via.via === 'none') return;
+  const track = player.current();
+  const { state } = player;
+  if (!track || track.nowhere || track.source === 'together' || state.error) return;
+  if (!(shared.playing || shared.loading)) {
+    if (state.playing) quietly(() => player.toggle());
+    return;
+  }
+  if (!state.playing) {
+    // Still starting is fine; stopped (or paused, or never started) needs a nudge.
+    if (!state.loading && !session.waiting) quietly(() => player.toggle());
+    return;
+  }
+  if (shared.loading || performance.now() < settleUntil) return;
+  const target = hostPosition();
+  const duration = state.duration || track.duration || 0;
+  if (duration && target > duration - 2) return; // the song is ending anyway
+  if (Math.abs(target - position()) > DRIFT) {
+    settleUntil = performance.now() + SETTLE_MS;
+    quietly(() => player.seek(target + SEEK_LEAD));
+  }
+}
+
+let toldNotHost = 0;
+function notHost() {
+  if (Date.now() - toldNotHost < 6000) return;
+  toldNotHost = Date.now();
+  toast(`${session.hostName || 'The host'} is choosing the music. You can add songs to the queue.`);
+}
+
+function suggest(tracks, mode) {
+  const list = tracks.filter((t) => t && t.playable !== false && t.source !== 'together').slice(0, 50);
+  if (!list.length) return;
+  send({ type: 'suggest', mode, tracks: list.map(toWire) });
+  const to = session.hostName || 'the host';
+  toast(list.length === 1 ? `Sent "${list[0].title}" to ${to}'s queue.` : `Sent ${list.length} songs to ${to}'s queue.`);
+}
+
+/** What a guest's own controls do instead (see setGuard in player.js). */
+function guard(action, ...details) {
+  // Following someone, nothing is saved: the queue kept for next time stays this PC's own.
+  if (action === 'save') return session.role === 'guest';
+  if (inside || session.role !== 'guest') return false;
+  switch (action) {
+    case 'advance':
+      return true;
+    case 'ended':
+      // A slightly shorter copy of the song ran out first: wait for the host's next one.
+      session.waiting = true;
+      changed();
+      return true;
+    case 'toggle':
+      if (player.state.playing || player.state.loading) {
+        session.detached = true;
+        quietly(() => player.toggle());
+        toast('Paused here. The others carry on; press play to catch up with them.', { ms: 5000 });
+      } else {
+        session.detached = false;
+        settleUntil = 0;
+        if (shared && !(shared.playing || shared.loading)) toast(`${session.hostName || 'The host'} has paused.`);
+        else keepInStep();
+      }
+      changed();
+      return true;
+    case 'playList':
+      suggest([details[0]?.[details[1] ?? 0]], 'next');
+      return true;
+    case 'playNext':
+      suggest(details[0] || [], 'next');
+      return true;
+    case 'addToQueue':
+      suggest(details[0] || [], 'end');
+      return true;
+    default: // next, prev, seek, jump, remove, clear, shuffle, repeat
+      notHost();
+      return true;
+  }
+}
+
+// ---- leaving ------------------------------------------------------------------------------------
+
+/** Leaves the session, or ends it when hosting. A guest gets back the queue it had before. */
+export function leave({ quiet = false } = {}) {
+  const was = session.role;
+  if (!was) return;
+  send({ type: was === 'host' ? 'end' : 'bye' });
+  const name = session.hostName;
+  // Give the goodbye a moment to go out before the relays are let go.
+  const closing = room;
+  room = null;
+  setTimeout(() => closing?.close(), 800);
+  guests.clear();
+  suggested = new WeakSet();
+  const wasFollowing = !!hostId;
+  reset();
+  if (wasFollowing && before) {
+    player.reinstate(before);
+    before = null;
+  }
+  if (!quiet && was === 'guest') toast(`Left ${name || 'the'} session.`);
+  if (!quiet && was === 'host') toast('Ended Music Together.');
+  changed();
+}
+
+// ---- start --------------------------------------------------------------------------------------
+
+export function initTogether() {
+  player.setGuard(guard);
+  player.on((kind) => {
+    if (kind === 'time' || kind === 'seek' || kind === 'track' || (kind === 'state' && player.state.playing !== mark.running)) remark();
+    if (session.role === 'host') {
+      if (kind === 'track') { turn++; tellSoon(); }
+      else if (kind === 'state' || kind === 'seek' || kind === 'queue') tellSoon();
+    } else if (session.role === 'guest' && kind === 'state') {
+      if (player.state.playing) session.waiting = false;
+      // A song that has just started sounding is put in step at once.
+      setTimeout(keepInStep, 300);
+    }
+  });
+  window.addEventListener('pagehide', () => leave({ quiet: true }));
+}
+
+/** A word on how this PC is playing the host's song, for the page. */
+export function viaText() {
+  const via = session.via;
+  if (!session.now) return 'Nothing is playing yet.';
+  if (!via) return 'Looking for this song on your services…';
+  if (via.via === 'none') return "This one isn't on your services or this PC, so you'll sit it out. You'll join in with the next song.";
+  const where = SERVICE_NAMES[via.service];
+  if (via.via === 'same') return `Playing the same song from your ${where}.`;
+  if (via.via === 'file') return 'Playing your own copy, a file on this PC.';
+  return `${SERVICE_NAMES[session.now.from] || 'Their service'} isn't one of yours, so the same song is playing from your ${where}.`;
+}
+
+export { SERVICE_NAMES };
