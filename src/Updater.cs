@@ -4,13 +4,14 @@ using System.IO.Compression;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 
 namespace Tint;
 
 /// <summary>
 /// Keeps Tint current from its releases on GitHub. It looks for a newer release now and then, and
 /// on the person's say-so downloads that release's package for this system, checks it against the
-/// SHA-256 GitHub publishes for it, and unpacks it next to the program. Restarting swaps it in: the
+/// SHA-256 published with it, and unpacks it next to the program. Restarting swaps it in: the
 /// files in use are renamed aside (Windows allows that even for a running program) and the new ones
 /// moved into their place, then the new Tint starts and the old one's leftovers go on its next start.
 /// Settings, library and sign-ins live in the data folder, which none of this touches.
@@ -20,6 +21,7 @@ sealed class Updater
     const string Repo = "akaydevelop/TintMusicPlayer";
     // Only for trying the updater out against releases served from somewhere else.
     static readonly string Api = Environment.GetEnvironmentVariable("TINT_UPDATE_API") is { Length: > 0 } api ? api.TrimEnd('/') : "https://api.github.com";
+    static readonly string Web = Environment.GetEnvironmentVariable("TINT_UPDATE_WEB") is { Length: > 0 } web ? web.TrimEnd('/') : "https://github.com";
     static readonly TimeSpan CheckEvery = TimeSpan.FromHours(6);
     const string Staging = ".update";
 
@@ -48,6 +50,7 @@ sealed class Updater
     string _state = "idle"; // idle, downloading, ready, failed
     long _received, _total;
     string? _error;
+    bool _unreached; // the last look found neither GitHub's API nor its pages
 
     sealed record Release(Version Version, string Tag, string Page, string Url, string Sha256, long Size);
 
@@ -91,40 +94,37 @@ sealed class Updater
                 received = _received,
                 total = _total,
                 error = _error,
+                unreached = _unreached,
             };
         }
     }
 
     async Task Check()
     {
+        Release? best = null;
+        bool reached = false;
         try
         {
-            using var ask = new HttpRequestMessage(HttpMethod.Get, $"{Api}/repos/{Repo}/releases?per_page=20");
-            ask.Headers.TryAddWithoutValidation("User-Agent", "Tint/" + Current);
-            ask.Headers.TryAddWithoutValidation("Accept", "application/vnd.github+json");
-            using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(20));
-            using var reply = await Http.SendAsync(ask, cancel.Token);
-            reply.EnsureSuccessStatusCode();
-            var releases = JsonNode.Parse(await reply.Content.ReadAsStringAsync(cancel.Token)) as JsonArray ?? [];
-
-            Release? best = null;
-            foreach (var release in releases)
+            best = await FromApi();
+            reached = true;
+        }
+        catch
+        {
+            // GitHub's API answers only 60 requests an hour from one address without a sign-in, and
+            // many people can share an address (providers often put customers behind one). Its
+            // public pages aren't counted that way, so the releases are read from those instead.
+            try
             {
-                if (release?["draft"]?.GetValue<bool>() == true) continue;
-                var tag = release?["tag_name"]?.GetValue<string>() ?? "";
-                if (!Version.TryParse(tag.TrimStart('v', 'V'), out var parsed)) continue;
-                var version = Short(parsed);
-                if (version <= Current || (best != null && version <= best.Version)) continue;
-
-                var asset = (release?["assets"] as JsonArray ?? []).FirstOrDefault(a => a?["name"]?.GetValue<string>()?.EndsWith("-" + Package, StringComparison.Ordinal) == true);
-                var digest = asset?["digest"]?.GetValue<string>();
-                if (asset == null || digest == null || !digest.StartsWith("sha256:", StringComparison.Ordinal)) continue;
-
-                best = new Release(version, tag, release!["html_url"]?.GetValue<string>() ?? "",
-                    asset["browser_download_url"]!.GetValue<string>(), digest["sha256:".Length..], asset["size"]?.GetValue<long>() ?? 0);
+                best = await FromFeed();
+                reached = true;
             }
+            catch { /* offline, or GitHub busy */ }
+        }
 
-            lock (_lock)
+        lock (_lock)
+        {
+            _unreached = !reached;
+            if (reached)
             {
                 // A download already under way or waiting for the restart stays what it is.
                 if (_state is "idle" or "failed" && best?.Version != _latest?.Version)
@@ -135,16 +135,78 @@ sealed class Updater
                 }
                 _checked = DateTime.UtcNow;
             }
+            // The next look is soon enough.
+            else _checked = DateTime.UtcNow - CheckEvery + TimeSpan.FromMinutes(30);
+            _checking = null;
         }
-        catch
+    }
+
+    /// <summary>The newest release above this one with a package for this system, from GitHub's API.</summary>
+    async Task<Release?> FromApi()
+    {
+        var releases = JsonNode.Parse(await GetText($"{Api}/repos/{Repo}/releases?per_page=20", "application/vnd.github+json")) as JsonArray ?? [];
+        Release? best = null;
+        foreach (var release in releases)
         {
-            // Offline, or GitHub busy: the next look is soon enough.
-            lock (_lock) _checked = DateTime.UtcNow - CheckEvery + TimeSpan.FromMinutes(30);
+            if (release?["draft"]?.GetValue<bool>() == true) continue;
+            var tag = release?["tag_name"]?.GetValue<string>() ?? "";
+            if (!Version.TryParse(tag.TrimStart('v', 'V'), out var parsed)) continue;
+            var version = Short(parsed);
+            if (version <= Current || (best != null && version <= best.Version)) continue;
+
+            var asset = (release?["assets"] as JsonArray ?? []).FirstOrDefault(a => a?["name"]?.GetValue<string>()?.EndsWith("-" + Package, StringComparison.Ordinal) == true);
+            var digest = asset?["digest"]?.GetValue<string>();
+            if (asset == null || digest == null || !digest.StartsWith("sha256:", StringComparison.Ordinal)) continue;
+
+            best = new Release(version, tag, release!["html_url"]?.GetValue<string>() ?? "",
+                asset["browser_download_url"]!.GetValue<string>(), digest["sha256:".Length..], asset["size"]?.GetValue<long>() ?? 0);
         }
-        finally
+        return best;
+    }
+
+    /// <summary>
+    /// The same, from GitHub's public pages: the releases feed names the releases (drafts never show
+    /// there), and each release since 0.5.0 carries a SHA256SUMS file giving its packages' checksums.
+    /// A release without that list is passed over, as one without GitHub's digest is above.
+    /// </summary>
+    async Task<Release?> FromFeed()
+    {
+        var feed = await GetText($"{Web}/{Repo}/releases.atom", "application/atom+xml");
+        var newer = Regex.Matches(feed, @"/releases/tag/([^""<>\s]+)")
+            .Select(m => Uri.UnescapeDataString(m.Groups[1].Value))
+            .Distinct()
+            .Select(tag => (Tag: tag, Version: Version.TryParse(tag.TrimStart('v', 'V'), out var parsed) ? Short(parsed) : null))
+            .Where(r => r.Version != null && r.Version > Current)
+            .OrderByDescending(r => r.Version);
+
+        foreach (var (tag, version) in newer)
         {
-            lock (_lock) _checking = null;
+            var folder = $"{Web}/{Repo}/releases/download/{Uri.EscapeDataString(tag)}";
+            string sums;
+            try { sums = await GetText(folder + "/SHA256SUMS", "text/plain"); }
+            catch { continue; }
+            foreach (var line in sums.Split('\n'))
+            {
+                // "<sha256>  <file>", as sha256sum writes it ("*" before the name in binary mode).
+                var match = Regex.Match(line.Trim(), @"^([0-9a-fA-F]{64})\s+\*?(\S+)$");
+                if (!match.Success || !match.Groups[2].Value.EndsWith("-" + Package, StringComparison.Ordinal)) continue;
+                var file = match.Groups[2].Value;
+                return new Release(version!, tag, $"{Web}/{Repo}/releases/tag/{Uri.EscapeDataString(tag)}",
+                    $"{folder}/{Uri.EscapeDataString(file)}", match.Groups[1].Value, 0);
+            }
         }
+        return null;
+    }
+
+    static async Task<string> GetText(string url, string accept)
+    {
+        using var ask = new HttpRequestMessage(HttpMethod.Get, url);
+        ask.Headers.TryAddWithoutValidation("User-Agent", "Tint/" + Current);
+        ask.Headers.TryAddWithoutValidation("Accept", accept);
+        using var cancel = new CancellationTokenSource(TimeSpan.FromSeconds(20));
+        using var reply = await Http.SendAsync(ask, cancel.Token);
+        reply.EnsureSuccessStatusCode();
+        return await reply.Content.ReadAsStringAsync(cancel.Token);
     }
 
     /// <summary>Starts downloading the newer release, unless that is already under way or done.</summary>
@@ -201,7 +263,7 @@ sealed class Updater
                 lock (_lock) _received += read;
             }
             if (!Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidDataException("The update didn't match the checksum GitHub lists for it, so it wasn't kept.");
+                throw new InvalidDataException("The update didn't match the checksum published with it, so it wasn't kept.");
         }
 
         if (file.EndsWith(".zip", StringComparison.OrdinalIgnoreCase))

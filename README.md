@@ -51,7 +51,14 @@ GitHub for this repository's releases; when a newer one is out, a notice offers 
 shows the same under Updates. "Later" puts the notice away for twelve hours, even if Tint is closed and
 opened again; then it reminds once more. A newer release than the one put away shows at once. Choosing Update downloads that release's package for this system
 and checks it against the SHA-256 GitHub lists for it (a download that doesn't match is thrown
-away). Restart now then puts it in place: the program's files are renamed aside, the new ones
+away).
+
+GitHub's API answers only 60 requests an hour from one internet address, and many people can share
+an address (providers often put their customers behind one), so it can refuse. Tint then reads the
+releases from GitHub's public pages instead: the releases feed for what is out, and the
+`SHA256SUMS` file each release carries (from 0.5.0 on) for the checksums. Every release needs that
+file, written by `sha256sum` over its three packages. When neither answers, Settings says Tint
+couldn't reach GitHub, rather than that it is the newest version. Restart now then puts it in place: the program's files are renamed aside, the new ones
 moved in, and the new Tint starts and clears the old files away. Settings, library and sign-ins
 are in the data folder and stay as they are. A build run from the project folder, or with
 `--dev`, doesn't look for updates; neither does a copy in a folder it can't write to.

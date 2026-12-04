@@ -3565,7 +3565,9 @@ function settingsView({ scroller, params } = {}) {
     const ready = canUpdate && s.state === 'ready';
     const pct = downloading ? update.percent() : ready ? 100 : null;
     const text = canUpdate
-      ? (update.describe() || (checking ? 'Looking for a newer version…' : 'This is the newest version.'))
+      ? (update.describe() || (checking ? 'Looking for a newer version…'
+        : s.unreached ? "Couldn't reach GitHub to look for a newer version. Tint tries again on its own, or Check now tries at once."
+          : 'This is the newest version.'))
       : 'Running a local build. Automatic updates are available in release builds.';
     const sec = setSec('updates', 'Updates', 'refresh',
       setRow(version, text,
