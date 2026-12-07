@@ -20,8 +20,12 @@ sealed class TaskbarButtons : IDisposable
 
     ITaskbarList3? _taskbar;
     IntPtr _window;
+    int _dpi = 96;
     bool _enabled, _playing, _light;
     IntPtr _iconPrevious, _iconPlay, _iconPause, _iconNext;
+
+    /// <summary>Dev builds only: whether the colour badge is on the button.</summary>
+    public bool BadgeShown => _badgeShown;
 
     /// <summary>Whether Windows accepted the buttons.</summary>
     public bool Attached => _taskbar != null && _window != IntPtr.Zero;
@@ -34,8 +38,11 @@ sealed class TaskbarButtons : IDisposable
             _taskbar ??= (ITaskbarList3)new TaskbarList();
             _taskbar.HrInit();
             _window = window;
+            _dpi = dpi;
             DrawIcons(dpi);
             _taskbar.ThumbBarAddButtons(_window, 3, Buttons());
+            _badgeShown = false; // a new taskbar button (Explorer restarted) has no badge yet
+            ShowBadge();
         }
         catch
         {
@@ -160,7 +167,12 @@ sealed class TaskbarButtons : IDisposable
         _iconPrevious = _iconPlay = _iconPause = _iconNext = IntPtr.Zero;
     }
 
-    public void Dispose() => DestroyIcons();
+    public void Dispose()
+    {
+        DestroyIcons();
+        if (_badge != IntPtr.Zero) DestroyIcon(_badge);
+        _badge = IntPtr.Zero;
+    }
 
     // ---- Windows -----------------------------------------------------------------------------------
 
@@ -189,7 +201,7 @@ sealed class TaskbarButtons : IDisposable
     [ComImport, Guid("56fdf344-fd6d-11d0-958a-006097c9a090"), ClassInterface(ClassInterfaceType.None)]
     class TaskbarList { }
 
-    // Only the two button methods are used. The ones before them hold their places in the interface.
+    // Only the button and overlay methods are used. The ones before them hold their places in the interface.
     [ComImport, Guid("ea1afb91-9e28-4b86-90e9-9e9f8a5eefaf"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface ITaskbarList3
     {
@@ -207,5 +219,125 @@ sealed class TaskbarButtons : IDisposable
         void SetTabActive(IntPtr tab, IntPtr window, int reserved);
         void ThumbBarAddButtons(IntPtr window, uint count, [MarshalAs(UnmanagedType.LPArray)] THUMBBUTTON[] buttons);
         void ThumbBarUpdateButtons(IntPtr window, uint count, [MarshalAs(UnmanagedType.LPArray)] THUMBBUTTON[] buttons);
+        void ThumbBarSetImageList(IntPtr window, IntPtr imageList);
+        void SetOverlayIcon(IntPtr window, IntPtr icon, [MarshalAs(UnmanagedType.LPWStr)] string? description);
+    }
+
+    // ---- the colour badge ----------------------------------------------------------------------------
+    //
+    // A window's own icon (WM_SETICON) shows on its taskbar button only while the app isn't pinned:
+    // a pinned button keeps the pinned shortcut's icon, and Explorer doesn't dependably notice a
+    // shortcut's icon changing. So when Tint is pinned, the song's colours go on a small badge in the
+    // corner of the button instead, which Windows draws over any icon.
+
+    (Color fill, Color ring)? _badgeColors, _badgeDrawn;
+    IntPtr _badge;
+    bool _badgeShown;
+
+    /// <summary>Shows the song's colours as a badge on a pinned button, or nothing (null).</summary>
+    public void Badge((Color fill, Color ring)? colors)
+    {
+        _badgeColors = colors;
+        ShowBadge();
+    }
+
+    void ShowBadge()
+    {
+        if (_taskbar == null || _window == IntPtr.Zero) return;
+        var colors = _badgeColors is { } c && PinnedShortcut.Exists() ? c : ((Color, Color)?)null;
+        if (colors == null ? !_badgeShown : _badgeShown && colors == _badgeDrawn) return;
+        IntPtr next = colors is { } k ? DrawBadge(GetSystemMetricsForDpi(SM_CXSMICON, _dpi), k.Item1, k.Item2) : IntPtr.Zero;
+        try { _taskbar.SetOverlayIcon(_window, next, colors == null ? null : "Playing"); }
+        catch { colors = null; }
+        if (_badge != IntPtr.Zero) DestroyIcon(_badge);
+        _badge = next;
+        _badgeShown = colors != null;
+        _badgeDrawn = colors;
+    }
+
+    static IntPtr DrawBadge(int size, Color fill, Color ring)
+    {
+        using var bitmap = new Bitmap(size, size, System.Drawing.Imaging.PixelFormat.Format32bppArgb);
+        using (var g = Graphics.FromImage(bitmap))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+            float edge = Math.Max(1.5f, size / 8f);
+            var disc = new RectangleF(edge / 2, edge / 2, size - edge, size - edge);
+            using var brush = new SolidBrush(fill);
+            using var pen = new Pen(ring, edge);
+            g.FillEllipse(brush, disc);
+            g.DrawEllipse(pen, disc);
+        }
+        return bitmap.GetHicon();
+    }
+}
+
+/// <summary>Whether a shortcut to this copy of Tint is pinned to the taskbar.</summary>
+static class PinnedShortcut
+{
+    static readonly string Folder = Path.Combine(
+        Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+
+    static string? _seen;
+    static bool _pinned;
+
+    public static bool Exists()
+    {
+        try
+        {
+            // The shortcuts are read again only when one of them changed, was added or went away.
+            var shortcuts = new DirectoryInfo(Folder).GetFiles("*.lnk");
+            string seen = string.Join("|", shortcuts.Select(f => f.Name + ":" + f.LastWriteTimeUtc.Ticks));
+            if (seen == _seen) return _pinned;
+            _seen = seen;
+            string self = Path.GetFullPath(Environment.ProcessPath ?? "");
+            _pinned = shortcuts.Any(lnk => string.Equals(TargetOf(lnk.FullName), self, StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            _pinned = false;
+        }
+        return _pinned;
+    }
+
+    static string? TargetOf(string lnk)
+    {
+        object? link = null;
+        try
+        {
+            link = new ShellLink();
+            ((IPersistFile)link).Load(lnk, 0);
+            var path = new System.Text.StringBuilder(1024);
+            ((IShellLinkW)link).GetPath(path, path.Capacity, IntPtr.Zero, 0);
+            return path.Length > 0 ? Path.GetFullPath(path.ToString()) : null;
+        }
+        catch
+        {
+            return null;
+        }
+        finally
+        {
+            if (link != null) Marshal.ReleaseComObject(link);
+        }
+    }
+
+    [ComImport, Guid("00021401-0000-0000-C000-000000000046"), ClassInterface(ClassInterfaceType.None)]
+    class ShellLink { }
+
+    // Only GetPath is used; the interface's other methods come after it.
+    [ComImport, Guid("000214F9-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellLinkW
+    {
+        void GetPath([Out, MarshalAs(UnmanagedType.LPWStr)] System.Text.StringBuilder file, int size, IntPtr findData, int flags);
+    }
+
+    [ComImport, Guid("0000010b-0000-0000-C000-000000000046"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPersistFile
+    {
+        void GetClassID(out Guid id);
+        [PreserveSig] int IsDirty();
+        void Load([MarshalAs(UnmanagedType.LPWStr)] string file, int mode);
     }
 }

@@ -113,6 +113,7 @@ export function togetherView({ params } = {}) {
     const now = s.now;
     // The host's cover can't always travel (a file on their PC); the copy playing here has its own.
     const playingHere = s.via && s.via.via !== 'none' ? player.current() : null;
+    const failed = playingHere && player.state.error;
     return [
       section(`Listening with ${s.hostName}`, 'users',
         now ? h('div', { class: 'set-row tg-now' },
@@ -120,7 +121,9 @@ export function togetherView({ params } = {}) {
           h('div', { class: 'set-lbl' },
             h('b', {}, now.title),
             h('span', {}, now.artist),
-            h('span', { class: 'tg-via' + (s.via?.via === 'none' ? ' is-missing' : '') }, together.viaText())))
+            h('span', { class: 'tg-via' + (s.via?.via === 'none' || failed ? ' is-missing' : '') }, together.viaText()),
+            // Found, but the service wouldn't play it (an account without Premium, say): say why.
+            failed && h('span', { class: 'tg-via is-missing' }, player.state.error)))
           : row('Nothing playing yet', `When ${s.hostName} plays something, it plays here too.`),
         s.detached && row('Paused here', 'Press play to catch up with the others.'),
         s.hostQuiet && row(`Waiting for ${s.hostName}`, 'Their Tint hasn\'t been heard from for a little while. It may be reconnecting.'),
@@ -149,6 +152,13 @@ export function togetherView({ params } = {}) {
   }
 
   const off = together.onChange(draw);
+  // A song that fails to play here is told on the page as well.
+  let shownError = null;
+  const offPlayer = player.on((kind) => {
+    if (kind !== 'state' || together.session.role !== 'guest' || player.state.error === shownError) return;
+    shownError = player.state.error;
+    draw();
+  });
   draw();
-  return { el, destroy: off };
+  return { el, destroy: () => { off(); offPlayer(); } };
 }

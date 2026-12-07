@@ -74,7 +74,10 @@ async function api(path, { method = 'GET', body = null, retry = true } = {}) {
   let json = null;
   try { json = text ? JSON.parse(text) : null; } catch { /* non-JSON body */ }
   if (!res.ok) {
-    const msg = json?.error?.message || `Spotify answered ${res.status}`;
+    // Some refusals come as plain text, such as the 403 for an account the app doesn't list
+    // ("Check settings on developer.spotify.com/dashboard, the user may not be registered.").
+    const plain = !json && text && text.length < 300 ? text.trim() : '';
+    const msg = json?.error?.message || plain || `Spotify answered ${res.status}`;
     const err = new Error(msg);
     err.status = res.status;
     throw err;
@@ -168,12 +171,14 @@ export function connectPlayer() {
   return connectPromise;
 }
 
-export async function playTrack(spotifyId) {
+/** Plays a song on Tint's own Spotify device, from `seconds` in. */
+export async function playTrack(spotifyId, seconds = 0) {
+  const body = { uris: [`spotify:track:${spotifyId}`], ...(seconds > 0.5 ? { position_ms: Math.round(seconds * 1000) } : {}) };
   const dev = await connectPlayer();
   try {
     await api(`/me/player/play?device_id=${encodeURIComponent(dev)}`, {
       method: 'PUT',
-      body: { uris: [`spotify:track:${spotifyId}`] },
+      body,
     });
   } catch (e) {
     // Device may have dropped; reconnect once and retry.
@@ -182,7 +187,7 @@ export async function playTrack(spotifyId) {
       const freshDev = await connectPlayer();
       await api(`/me/player/play?device_id=${encodeURIComponent(freshDev)}`, {
         method: 'PUT',
-        body: { uris: [`spotify:track:${spotifyId}`] },
+        body,
       });
     } else {
       throw e;
@@ -612,6 +617,13 @@ export async function artist(id) {
     albums,
     singles,
   };
+}
+
+/** A song's ISRC (the recording's code, the same on every service), or null. */
+export async function isrcOf(spotifyId) {
+  if (!isSignedIn() || !/^[A-Za-z0-9]{22}$/.test(spotifyId || '')) return null;
+  const t = await api(`/tracks/${spotifyId}`).catch(() => null);
+  return t?.external_ids?.isrc || null;
 }
 
 export async function findSong(target) {

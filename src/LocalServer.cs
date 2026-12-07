@@ -575,7 +575,7 @@ sealed class LocalServer : IDisposable
 
 #if WINDOWS
             case "debug/taskbar" when _host is MainForm form:
-                await WriteJson(res, new { attached = form.OnUi(() => form.TaskbarButtonsAttached) });
+                await WriteJson(res, new { attached = form.OnUi(() => form.TaskbarButtonsAttached), badge = form.OnUi(() => form.TaskbarBadgeShown), pinned = PinnedShortcut.Exists() });
                 return;
 #endif
 

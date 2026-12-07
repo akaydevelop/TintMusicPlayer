@@ -283,10 +283,16 @@ Everyone plays each song through what they have (`together.js`): the very same s
 have the service the host plays it from; else a file on their PC that is the same recording; else
 the same recording on a service they have, looked up by its ISRC first (Apple Music and Spotify
 both give one) and otherwise by title, artist and length (`match.js`). Someone with none of those
-sits that song out and joins in again with the next one. Guests stay within a moment of the host:
-the host says where it is and when, guests work out how far their clock is from the host's (by
-pinging it) and jump when they are more than 0.7 seconds out. While following, a guest's own
-queue is set aside, and it comes back when they leave.
+sits that song out and joins in again with the next one. A song the host's copy has no ISRC for
+(one saved by an older Tint, say) is asked about before it is sent. Spotify plays on one device
+per account at a time, so a guest signed in to the same Spotify account as the host leaves
+Spotify to the host and plays from its other services and files.
+
+Guests stay within a moment of the host: the host says where it is and when, and guests work out
+how far their clock is from the host's (by pinging it). A guest begins each song where the host
+will be by the time it sounds (each service takes its own while to start, which the guest learns
+from how far off its last start landed), and jumps only when it is more than 0.7 seconds out.
+While following, a guest's own queue is set aside, and it comes back when they leave.
 
 There is no server of Tint's. Messages go through public Nostr relays (`relay.js`; five at once,
 so one going down doesn't matter) as ephemeral events, which relays pass on and don't keep. The
@@ -342,3 +348,7 @@ The keyboard's media keys (play/pause, next, previous) work whichever app is in 
 same three buttons sit under Tint's preview on the taskbar. Windows' media panel in Quick Settings
 shows the song and its cover. Turning the mouse wheel over the volume row changes the volume.
 Windows' volume mixer lists Tint by name, with its own slider.
+
+Tint's icon takes on the playing song's colours in the taskbar, Alt+Tab and the title bar. When
+Tint is pinned to the taskbar, Windows keeps showing the pinned shortcut's icon there, so the song's
+colours show as a small dot in the corner of the button instead.

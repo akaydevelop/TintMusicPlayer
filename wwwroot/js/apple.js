@@ -612,6 +612,13 @@ export async function search(term) {
 }
 
 /** The same recording as `song` (a song from somewhere else) in Apple Music's catalog, or null. */
+/** A catalog song's ISRC (the recording's code, the same on every service), or null. */
+export async function isrcOf(appleId) {
+  if (!isSignedIn() || !/^\d+$/.test(appleId || '')) return null;
+  const res = await call(`/v1/catalog/{{storefrontId}}/songs/${appleId}`, {}).catch(() => null);
+  return res?.data?.[0]?.attributes?.isrc || null;
+}
+
 export async function findSong(song) {
   // A recording has the same ISRC on every service that lists it, so that is asked first.
   if (song.isrc) {

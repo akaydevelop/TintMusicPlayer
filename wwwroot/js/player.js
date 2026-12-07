@@ -203,8 +203,12 @@ async function playElsewhere(my, track, message, options) {
   start(state.index);
 }
 
-/** `skip`: someone moving to another song, which crossfades from one still playing. `fadeUp`: fade in as playing does. */
-function start(index, { autoplay = true, skip = false, fadeUp = false } = {}) {
+/**
+ * `skip`: someone moving to another song, which crossfades from one still playing. `fadeUp`: fade in as playing does.
+ * `from`: where in the song to begin, asked for (as a function) at the moment the engine is ready to begin,
+ * so the time spent finding the song is counted (Music Together starts a song where the host is).
+ */
+function start(index, { autoplay = true, skip = false, fadeUp = false, from = null } = {}) {
   const track = state.queue[index];
   if (!track) return;
   blend = skip && autoplay && engine && state.playing && !state.loading ? prefs.crossfadeMs || 0 : 0;
@@ -233,18 +237,19 @@ function start(index, { autoplay = true, skip = false, fadeUp = false } = {}) {
     engine = 'local';
     startQuiet(my, localGain(), ms);
     audio.src = `media/${track.fileId}`;
+    beginAt(from);
     if (autoplay) audio.play().catch((e) => { if (e?.name !== 'AbortError') fail(my, "This file couldn't be played."); });
     return;
   }
 
   if (track.source === 'youtube') {
     if (usesPage(track)) startOnPage(my, track);
-    else startWithDlp(my, track, autoplay);
+    else startWithDlp(my, track, autoplay, from);
     return;
   }
 
   if (track.source === 'spotify') {
-    startSpotify(my, track, autoplay);
+    startSpotify(my, track, autoplay, from);
     return;
   }
 
@@ -272,7 +277,8 @@ function start(index, { autoplay = true, skip = false, fadeUp = false } = {}) {
     startQuiet(my, appleGain, ms);
     appleBusy = true;
     try {
-      await music.setQueue({ song: track.appleId, startPlaying: autoplay });
+      const at = from ? Math.max(0, from()) : 0;
+      await music.setQueue({ song: track.appleId, startPlaying: autoplay, ...(at > 0.5 ? { startTime: at } : {}) });
       if (my === session && !autoplay) state.loading = false;
     } catch (e) {
       fail(my, appleMessage(e));
@@ -304,7 +310,7 @@ function startSpotifyClock() {
   }, 250);
 }
 
-function startSpotify(my, track, autoplay) {
+function startSpotify(my, track, autoplay, from) {
   const ms = rise;
   const quiet = blend && engine === 'spotify' ? spotifyGain.to(0, blend) : null;
   hushOthers('spotify');
@@ -323,7 +329,7 @@ function startSpotify(my, track, autoplay) {
   Promise.resolve(quiet).then(async () => {
     if (my !== session) return;
     startQuiet(my, spotifyGain, ms);
-    await spotify.playTrack(track.spotifyId);
+    await spotify.playTrack(track.spotifyId, from ? Math.max(0, from()) : 0);
   }).catch((e) => {
     if (my === session) fail(my, e?.message || "Spotify couldn't play this song.");
   });
@@ -455,7 +461,16 @@ window.chrome?.webview?.addEventListener('message', ({ data }) => {
   emit('time');
 });
 
-function startWithDlp(my, track, autoplay) {
+/** Sets where the audio element begins, for a song started partway through. */
+function beginAt(from) {
+  const at = from ? Math.max(0, from()) : 0;
+  if (at > 0.5) {
+    audio.currentTime = at;
+    state.time = at;
+  }
+}
+
+function startWithDlp(my, track, autoplay, from = null) {
   const ms = rise;
   hushOthers('local');
   engine = 'local';
@@ -467,6 +482,7 @@ function startWithDlp(my, track, autoplay) {
     if (my !== session) return;
     state.format = { codec: found.codec, kbps: found.kbps };
     audio.src = found.url;
+    beginAt(from);
     if (autoplay) audio.play().catch((e) => { if (e?.name !== 'AbortError') fail(my, "YouTube's audio for this song wouldn't play."); });
     else state.loading = false;
     emit('state');
@@ -506,6 +522,9 @@ function wireApple(music) {
       return;
     }
     if (pausing) return; // still sounding while it fades, but as far as anyone can tell it has paused
+    // While a song is being put in, MusicKit passes through "paused" and "stopped" on its way to
+    // playing. That isn't a pause anyone made (and Music Together would tell the others it was).
+    if (appleBusy && state.loading && s !== S.playing) return;
     state.playing = s === S.playing;
     state.loading = s === S.loading || s === S.waiting || s === S.stalled || s === S.seeking;
     if (state.playing) { failures = 0; state.error = null; sounding(appleGain); }
@@ -514,7 +533,10 @@ function wireApple(music) {
 
   music.addEventListener('playbackTimeDidChange', () => {
     if (engine !== 'apple') return;
-    state.time = music.currentPlaybackTime || 0;
+    // MusicKit's own time is in whole seconds; the element it plays through knows the fraction.
+    const el = document.getElementById('apple-music-player');
+    const exact = el && !el.paused ? el.currentTime : NaN;
+    state.time = Number.isFinite(exact) && Math.abs(exact - (music.currentPlaybackTime || 0)) < 2 ? exact : music.currentPlaybackTime || 0;
     state.duration = music.currentPlaybackDuration || state.duration;
     emit('time');
   });
@@ -728,7 +750,7 @@ function shuffled(list) {
 }
 
 /** Replaces the queue with `tracks` and plays from `startIndex` (or only loads it, without `autoplay`). */
-export function playList(tracks, startIndex = 0, { shuffle = null, autoplay = true } = {}) {
+export function playList(tracks, startIndex = 0, { shuffle = null, autoplay = true, from = null } = {}) {
   if (guarded('playList', tracks, startIndex)) return;
   const wanted = tracks[startIndex];
   tracks = tracks.filter((t) => t.playable !== false || t === wanted);
@@ -745,12 +767,12 @@ export function playList(tracks, startIndex = 0, { shuffle = null, autoplay = tr
     const lead = shuffle === true ? shuffled(tracks) : [first, ...shuffled(rest)];
     state.queue = lead;
     emit('queue');
-    start(0, { skip: true, autoplay });
+    start(0, { skip: true, autoplay, from });
   } else {
     unshuffled = null;
     state.queue = tracks.slice();
     emit('queue');
-    start(tracks.indexOf(first), { skip: true, autoplay });
+    start(tracks.indexOf(first), { skip: true, autoplay, from });
   }
 }
 

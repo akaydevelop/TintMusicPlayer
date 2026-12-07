@@ -94,7 +94,8 @@ sealed class MainForm : Form, IHost
             // browser would otherwise answer them too, for whichever single song it happens to be playing.
             var flags = "--autoplay-policy=no-user-gesture-required --disable-features=HardwareMediaKeyHandling";
             // Dev mode exposes the page to DevTools-protocol tooling on loopback, for scripted checks.
-            if (_dev) flags += " --remote-debugging-port=9229";
+            // TINT_DEV_PORT picks another port, so two copies (a Music Together test, say) can run at once.
+            if (_dev) flags += " --remote-debugging-port=" + (int.TryParse(Environment.GetEnvironmentVariable("TINT_DEV_PORT"), out var port) ? port : 9229);
             var options = new CoreWebView2EnvironmentOptions(flags);
             var environment = await CoreWebView2Environment.CreateAsync(null, Paths.WebViewData, options);
             await _web.EnsureCoreWebView2Async(environment);
@@ -449,7 +450,16 @@ sealed class MainForm : Form, IHost
         _playing = playing;
         _media?.Show(track, playing);
         _taskbar.Show(track != null, playing);
+        // Also picks up Tint being pinned or unpinned since the last song.
+        _hasTrack = track != null;
+        ShowBadge();
     }
+
+    bool _hasTrack;
+
+    /// <summary>The song's colours on the taskbar button when it is pinned (where the live icon can't show).</summary>
+    void ShowBadge() =>
+        _taskbar.Badge(_hasTrack && _iconPalette is { } p ? (p.accent, p.deep) : null);
 
     void NameInMixer() => MixerName.Claim(() => OnUi(BrowserProcesses));
 
@@ -468,6 +478,9 @@ sealed class MainForm : Form, IHost
 #if DEBUG
     /// <summary>Dev builds only: lets a script check that the taskbar took the preview buttons.</summary>
     public bool TaskbarButtonsAttached => _taskbar.Attached;
+
+    /// <summary>Dev builds only: whether the pinned button carries the colour badge.</summary>
+    public bool TaskbarBadgeShown => _taskbar.BadgeShown;
 #endif
 
     /// <summary>Passes play, pause, toggle, next or previous to the page. Safe to call from any thread.</summary>
@@ -654,6 +667,7 @@ sealed class MainForm : Form, IHost
         var next = (raise, deep, ink, accent);
         if (_iconPalette == next && _bigIcon != IntPtr.Zero) return;
         _iconPalette = next;
+        ShowBadge();
         if (!IsHandleCreated) return;
 
         int smallSz = Math.Max(16, 16 * DeviceDpi / 96);

@@ -33,8 +33,17 @@ const HOST_QUIET_MS = 25000;
 const HOST_GONE_MS = 180000;
 const PING_MS = 30000;
 const DRIFT = 0.7;         // seconds out of step before a guest jumps to where the host is
-const SEEK_LEAD = 0.25;    // a jump lands this far ahead, for the time the jump itself takes
 const SETTLE_MS = 4000;    // after a jump, how long before checking again
+const START_GRACE_MS = 10000; // a song still starting isn't nudged to play for this long
+
+// How far ahead of the host a start or a jump should aim, for the time each service takes to begin
+// sounding from there. First guesses (measured on a fast connection); each start or jump then
+// corrects the next by how far off it landed.
+const LEAD = {
+  start: { local: 0.15, youtube: 0.6, apple: 2.0, spotify: 1.8 },
+  seek: { local: 0.05, youtube: 0.4, apple: 0.5, spotify: 0.5 },
+};
+let lead = structuredClone(LEAD);
 
 const SERVICE_NAMES = { apple: 'Apple Music', youtube: 'YouTube Music', spotify: 'Spotify', pc: 'this PC' };
 
@@ -89,11 +98,25 @@ const shownName = () => myName().trim() || 'A friend';
 
 /** The services this PC can play from, best first (the main service leads). */
 function services() {
-  const have = { apple: apple.isSignedIn(), spotify: spotify.isSignedIn(), youtube: youtube.isReady() };
+  // Spotify plays on one device per account at a time: sharing the host's account, the two would
+  // keep stopping each other, so a guest leaves Spotify to the host.
+  // Spotify lets other apps play only for Premium accounts; a free one can't sound a song here.
+  const spotifyPlays = spotify.isSignedIn() && spotify.getStatus()?.premium !== false;
+  const have = { apple: apple.isSignedIn(), spotify: spotifyPlays && !sameSpotify, youtube: youtube.isReady() };
   return [prefs.mainService, 'apple', 'spotify', 'youtube'].filter((s, i, all) => have[s] && all.indexOf(s) === i);
 }
 
 const servicesShown = () => [...services(), ...(local.tracks.length ? ['pc'] : [])];
+
+let sameSpotify = false;
+let spotifyTag = null; // this PC's Spotify account, as a tag only meaningful within this session
+
+async function tagSpotify(code) {
+  const id = spotify.isSignedIn() && spotify.getStatus()?.userId;
+  if (!id) return null;
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`tint-together/spotify/${code}/${id}`));
+  return Array.from(new Uint8Array(bytes).slice(0, 12), (b) => b.toString(16).padStart(2, '0')).join('');
+}
 
 // ---- songs on the wire --------------------------------------------------------------------------
 
@@ -152,6 +175,19 @@ const placeholder = (w) => ({
   id: 'together:' + w.key, source: 'together', title: w.title, artist: w.artist, album: w.album,
   duration: w.duration, art: w.art, explicit: w.explicit,
 });
+
+// The host's songs carry their ISRC when the service said it. Songs saved before Tint kept it (or
+// added from somewhere that leaves it out) are asked about, since it is what finds the same
+// recording on another service most surely.
+const isrcAsked = new Map(); // track id -> Promise
+function withIsrc(track) {
+  if (!track || track.isrc || !['apple', 'spotify'].includes(track.source)) return Promise.resolve();
+  if (!isrcAsked.has(track.id)) {
+    const ask = track.source === 'apple' ? apple.isrcOf(track.appleId) : spotify.isrcOf(track.spotifyId);
+    isrcAsked.set(track.id, ask.catch(() => null).then((isrc) => { if (isrc) track.isrc = isrc; }));
+  }
+  return isrcAsked.get(track.id);
+}
 
 const found = new Map(); // a song's description -> Promise of { track, via, service } or null
 
@@ -217,6 +253,10 @@ function reset() {
   found.clear();
   samples = [];
   offset = 0;
+  sameSpotify = false;
+  spotifyTag = null;
+  lead = structuredClone(LEAD);
+  learning = null;
   Object.assign(session, {
     role: null, code: null, relays: 0, people: [], hostName: '', hostQuiet: false,
     now: null, upcoming: [], via: null, detached: false, waiting: false,
@@ -242,6 +282,7 @@ export async function host() {
   if (session.role) leave();
   await open(newCode(), hostHears);
   session.role = 'host';
+  spotifyTag = await tagSpotify(session.code).catch(() => null);
   turn++;
   every(BEAT_MS, () => {
     for (const [id, guest] of guests) {
@@ -282,6 +323,7 @@ function tell({ beat = false } = {}) {
   };
   if (!beat) {
     message.upcoming = state.queue.slice(state.index + 1, state.index + 1 + UPCOMING).map(toWire);
+    if (spotifyTag) message.spotify = spotifyTag;
     message.people = [
       { id: 'host', name: shownName(), services: servicesShown(), host: true },
       ...session.people.map(({ id, name, services: s }) => ({ id, name, services: s })),
@@ -342,6 +384,8 @@ let shared = null;     // the host's latest state: { turn, track, playing, loadi
 let turnShown = null;  // the host's song this PC is playing (its turn)
 let before = null;     // this PC's own queue, put back on leaving
 let settleUntil = 0;
+let startedAt = 0;
+let learning = null;   // { kind: 'start' | 'seek', source } whose landing hasn't been checked yet
 let lastHeard = 0;
 let knownRev = null;   // the host's last full update this PC has
 let askedAt = 0;
@@ -352,6 +396,7 @@ export async function join(code) {
   session.role = 'joining';
   changed();
   await open(code, guestHears);
+  spotifyTag = await tagSpotify(code).catch(() => null);
   const hello = () => send({ type: 'hello', name: shownName(), services: servicesShown() });
   hello();
   every(HELLO_MS, hello);
@@ -415,6 +460,14 @@ function guestHears(message, from) {
       askedAt = Date.now();
       send({ type: 'hello', name: shownName(), services: servicesShown() });
     }
+    if (Array.isArray(message.upcoming) && spotifyTag && message.spotify === spotifyTag && !sameSpotify) {
+      sameSpotify = true;
+      found.clear();
+      toast(`You and ${session.hostName} are signed in to the same Spotify account, which plays on one device at a time. Your Tint plays from your other services and files instead.`, { ms: 9000 });
+      if (session.via?.service === 'spotify') turnShown = null; // look again, without Spotify
+    }
+    // A song this PC couldn't find, now with its ISRC (the host found it out since): look again.
+    if (session.via?.via === 'none' && turnShown === shared.turn && shared.track?.isrc && !session.now?.isrc) turnShown = null;
     if (Array.isArray(message.upcoming)) {
       session.upcoming = message.upcoming.slice(0, UPCOMING).map(fromWire).filter(Boolean);
       if (turnShown === shared.turn) showUpcoming();
@@ -462,13 +515,25 @@ async function follow() {
     return;
   }
   const result = await resolve(wanted);
+  // While the host's own copy is still loading, where it will be is anyone's guess: wait for it to
+  // sound, then begin where it is, rather than start from the top and jump (a hiccup) later.
+  for (const until = performance.now() + 15000; result && shared?.turn === my && shared.loading && performance.now() < until;) {
+    await new Promise((r) => setTimeout(r, 150));
+  }
   if (session.role !== 'guest' || shared?.turn !== my) return;
   const upcoming = session.upcoming.map(placeholder);
   lastUpcoming = session.upcoming.map((w) => w.key).join('\n');
   session.via = result ? { via: result.via, service: result.service } : { via: 'none' };
   if (result) {
     const autoplay = (shared.playing || shared.loading) && !session.detached;
-    quietly(() => player.playList([{ ...result.track }, ...upcoming], 0, { shuffle: false, autoplay }));
+    const source = result.track.source;
+    // Begun where the host will be by the time it sounds, rather than from the top and then jumped.
+    const from = () => (shared?.turn === my && !shared.loading ? hostPosition() + (shared.playing ? lead.start[source] ?? 0 : 0) : 0);
+    // The grace for a song still starting is for one asked to play, not one only loaded.
+    startedAt = autoplay ? performance.now() : 0;
+    settleUntil = performance.now() + SETTLE_MS;
+    learning = { kind: 'start', source };
+    quietly(() => player.playList([{ ...result.track }, ...upcoming], 0, { shuffle: false, autoplay, from }));
   } else {
     quietly(() => {
       player.halt();
@@ -500,17 +565,28 @@ function keepInStep() {
     return;
   }
   if (!state.playing) {
-    // Still starting is fine; stopped (or paused, or never started) needs a nudge.
-    if (!state.loading && !session.waiting) quietly(() => player.toggle());
+    // Still starting is fine (services can say "paused" for a moment while they get a song ready);
+    // stopped, paused, or never started needs a nudge.
+    const starting = performance.now() - startedAt < START_GRACE_MS && !track.played;
+    if (!state.loading && !session.waiting && !starting) quietly(() => player.toggle());
     return;
   }
+  track.played = true;
   if (shared.loading || performance.now() < settleUntil) return;
   const target = hostPosition();
   const duration = state.duration || track.duration || 0;
   if (duration && target > duration - 2) return; // the song is ending anyway
-  if (Math.abs(target - position()) > DRIFT) {
+  const behind = target - position();
+  // How far the last start or jump landed from where it aimed teaches the next one.
+  if (learning?.source === track.source) {
+    const { kind } = learning;
+    learning = null;
+    if (Math.abs(behind) < 5) lead[kind][track.source] = Math.min(5, Math.max(0, (lead[kind][track.source] ?? 0) + behind));
+  }
+  if (Math.abs(behind) > DRIFT) {
     settleUntil = performance.now() + SETTLE_MS;
-    quietly(() => player.seek(target + SEEK_LEAD));
+    learning = { kind: 'seek', source: track.source };
+    quietly(() => player.seek(target + (lead.seek[track.source] ?? 0.25)));
   }
 }
 
@@ -602,7 +678,13 @@ export function initTogether() {
   player.on((kind) => {
     if (kind === 'time' || kind === 'seek' || kind === 'track' || (kind === 'state' && player.state.playing !== mark.running)) remark();
     if (session.role === 'host') {
-      if (kind === 'track') { turn++; tellSoon(); }
+      if (kind === 'track') {
+        turn++;
+        // Told once the ISRC is known (it takes a moment to ask), or after a second and a half regardless.
+        const { state } = player;
+        const ahead = [player.current(), ...state.queue.slice(state.index + 1, state.index + 3)];
+        Promise.race([Promise.all(ahead.map(withIsrc)), new Promise((r) => setTimeout(r, 1500))]).then(tellSoon);
+      }
       else if (kind === 'state' || kind === 'seek' || kind === 'queue') tellSoon();
     } else if (session.role === 'guest' && kind === 'state') {
       if (player.state.playing) session.waiting = false;
