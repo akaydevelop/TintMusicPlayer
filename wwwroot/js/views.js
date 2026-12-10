@@ -41,11 +41,13 @@ const segMemory = new Map();
 
 function segmented(label, options, value, onPick, { iconsOnly = false } = {}) {
   const pill = h('span', { class: 'seg-pill', 'aria-hidden': 'true' });
-  const btns = options.map(([id, text, glyph]) => h('button', {
+  // An option can carry a problem (a library that didn't load): it gets a dot, and says why on hover.
+  const btns = options.map(([id, text, glyph, problem]) => h('button', {
     type: 'button',
+    class: problem ? 'has-problem' : null,
     'aria-pressed': String(id === value),
-    'aria-label': iconsOnly ? text : null,
-    title: iconsOnly ? text : null,
+    'aria-label': iconsOnly ? (problem ? `${text}: ${problem}` : text) : null,
+    title: iconsOnly ? (problem ? `${text} didn't answer: ${problem}` : text) : null,
     onclick: () => {
       const cur = wrap.querySelector("button[aria-pressed='true']");
       if (cur) segMemory.set(label, { left: cur.offsetLeft, width: cur.offsetWidth });
@@ -1351,18 +1353,52 @@ function gather(wanted, mine, fromApple, fromYouTube, fromSpotify) {
   for (const [name, part] of Object.entries(parts)) {
     if (part && (source === 'all' || source === name)) items = items.concat(part.items);
   }
-  const notes = [
-    libraryNote('Apple Music', parts.apple),
-    libraryNote('YouTube Music', parts.youtube),
-    libraryNote('Spotify', parts.spotify),
-  ].filter(Boolean);
-  return { items, source, choices, notes, remote: choices.length > 2 };
+  return { items, source, choices: withProblems(choices, parts), parts, remote: choices.length > 2 };
 }
 
-function libraryNote(name, part) {
-  if (part?.state === 'loading') return `Still fetching your ${name} library…`;
-  if (part?.state === 'error') return `${name} didn't answer: ${part.error}`;
-  return null;
+/** The source choices, each signed-in service carrying its library's error, if it has one. */
+function withProblems(choices, parts) {
+  return choices.map((choice) => (parts[choice[0]]?.state === 'error' ? [...choice.slice(0, 3), parts[choice[0]].error] : choice));
+}
+
+const SERVICE_NAMES = { apple: 'Apple Music', youtube: 'YouTube Music', spotify: 'Spotify' };
+
+/** How long ago, in words: "just now", "5 minutes ago", "2 days ago". */
+function ago(at) {
+  const s = Math.max(0, (Date.now() - at) / 1000);
+  if (s < 60) return 'just now';
+  const [n, unit] = s < 3600 ? [s / 60, 'minute'] : s < 86400 ? [s / 3600, 'hour'] : [s / 86400, 'day'];
+  return `${plural(Math.floor(n), unit)} ago`;
+}
+
+/**
+ * The line under a library page's title: how many there are, when the libraries were last fetched,
+ * and Refresh, which fetches them again (Albums, Songs and Playlists share the libraries' copies).
+ */
+function libraryLine(count, parts) {
+  const signedIn = Object.values(parts).filter(Boolean);
+  if (!signedIn.length) return count;
+  const busy = signedIn.some((part) => part.state === 'loading' || part.state === 'idle');
+  if (busy) return h('span', { class: 'lib-line' }, `${count} · `, h('span', { class: 'lib-busy', icon: 'refresh' }), 'Updating your libraries…');
+  const fetched = signedIn.map((part) => part.savedAt).filter(Boolean);
+  const when = fetched.length ? `Updated ${ago(Math.min(...fetched))}` : null;
+  return h('span', { class: 'lib-line' }, [count, when].filter(Boolean).join(' · '), ' · ',
+    h('button', { class: 'lib-refresh', type: 'button', title: 'Fetch your libraries again', onclick: refreshLibraries }, 'Refresh'));
+}
+
+function refreshLibraries() {
+  if (apple.isSignedIn()) apple.refreshLibrary();
+  if (youtube.isSignedIn()) youtube.refreshLibrary();
+  if (spotify.isSignedIn()) spotify.refreshLibrary();
+}
+
+/** Shown in place of a list filtered to one service whose library didn't load. */
+function unreachable(service, part) {
+  const name = SERVICE_NAMES[service];
+  return emptyState(`Couldn't reach ${name}`,
+    `Your ${name} music will be back once it answers. ${name} said: "${part.error}"`,
+    button('Try again', refreshLibraries, 'primary'),
+    linkButton(`Open ${name} settings`, `#/settings/${service}`));
 }
 
 function nothingYet() {
@@ -1378,7 +1414,7 @@ function albumsView() {
   const el = h('section', { class: 'page' });
 
   function draw() {
-    const { items: found, source, choices, notes, remote } = gather(memory.albumSource, local.albums, apple.libraryAlbums, youtube.libraryAlbums, spotify.libraryAlbums);
+    const { items: found, source, choices, parts, remote } = gather(memory.albumSource, local.albums, apple.libraryAlbums, youtube.libraryAlbums, spotify.libraryAlbums);
     const items = source === 'all' && remote ? withoutDoubles(found) : found;
 
     const sort = memory.albumSort;
@@ -1387,10 +1423,10 @@ function albumsView() {
         : (a, b) => compareText(a.artist, b.artist) || (a.year || '').localeCompare(b.year || '') || compareText(a.title, b.title));
 
     fill(el,
-      pageHead('Albums', [plural(items.length, 'album'), ...notes].join('. '),
+      pageHead('Albums', libraryLine(plural(items.length, 'album'), parts),
         remote && segmented('Show albums from', choices, source, (v) => { memory.albumSource = v; draw(); }, { iconsOnly: true }),
         select('Sort albums by', [['artist', 'By artist'], ['title', 'By title'], ['recent', 'Recently added']], sort, (v) => { memory.albumSort = v; draw(); })),
-      items.length ? grid(items) : nothingYet());
+      items.length ? grid(items) : parts[source]?.state === 'error' ? unreachable(source, parts[source]) : nothingYet());
   }
 
   draw();
@@ -1416,25 +1452,25 @@ function songsView({ scroller }) {
   let shown = [];
 
   function collect() {
-    const { items, source, choices, notes, remote } = gather(memory.songSource, local.tracks, apple.librarySongs, youtube.librarySongs, spotify.librarySongs);
+    const { items, source, choices, parts, remote } = gather(memory.songSource, local.tracks, apple.librarySongs, youtube.librarySongs, spotify.librarySongs);
     const sort = memory.songSort;
     items.sort(sort === 'title' ? (a, b) => compareText(a.title, b.title)
       : sort === 'recent' ? (a, b) => (b.added || 0) - (a.added || 0)
         : (a, b) => compareText(a.artist, b.artist) || compareText(a.album, b.album) || a.discNo - b.discNo || a.trackNo - b.trackNo);
-    return { items, source, choices, notes, remote, sort };
+    return { items, source, choices, parts, remote, sort };
   }
 
   function draw() {
-    const { items, source, choices, notes, remote, sort } = collect();
+    const { items, source, choices, parts, remote, sort } = collect();
     shown = items;
     list?.destroy();
     list = items.length ? trackList(scroller, items) : null;
     fill(el,
-      pageHead('Songs', [plural(items.length, 'song'), ...notes].join('. '),
+      pageHead('Songs', libraryLine(plural(items.length, 'song'), parts),
         items.length > 1 && button('Shuffle all', () => player.playList(shown, 0, { shuffle: true })),
         remote && segmented('Show songs from', choices, source, (v) => { memory.songSource = v; draw(); }, { iconsOnly: true }),
         select('Sort songs by', [['artist', 'By artist'], ['title', 'By title'], ['recent', 'Recently added']], sort, (v) => { memory.songSort = v; draw(); })),
-      list ? list.el : nothingYet());
+      list ? list.el : parts[source]?.state === 'error' ? unreachable(source, parts[source]) : nothingYet());
   }
 
   draw();
@@ -1485,7 +1521,7 @@ function playlistsView() {
     const choices = [
       ['all', 'All', 'grid'],
       saved.length && ['saved', 'Saved in Tint', 'bookmark'],
-      ...parts.map(([name]) => [name, name, serviceIcon[name] || 'grid']),
+      ...parts.map(([name, part]) => [name, name, serviceIcon[name] || 'grid', part.state === 'error' ? part.error : null]),
     ].filter(Boolean);
     const source = choices.some(([id]) => id === memory.playlistSource) ? memory.playlistSource : 'all';
     // A saved playlist stands in for the same one in a service's library, so it shows once.
@@ -1506,11 +1542,14 @@ function playlistsView() {
     const pinned = items.filter(isPinned).sort((a, b) => pinnedAt(a) - pinnedAt(b));
     const rest = items.filter((item) => !pinned.includes(item));
 
-    const notes = parts.map(([name, part]) => libraryNote(name, part)).filter(Boolean);
+    const serviceOf = Object.fromEntries(Object.entries(SERVICE_NAMES).map(([id, name]) => [name, id]));
+    const partsById = Object.fromEntries(parts.map(([name, part]) => [serviceOf[name], part]));
+    const failed = partsById[serviceOf[source]]?.state === 'error' ? serviceOf[source] : null;
     const waiting = parts.some(([, part]) => part.state === 'idle' || part.state === 'loading');
     const ordered = [...pinned, ...rest];
     let body;
     if (ordered.length) body = grid(ordered);
+    else if (failed) body = unreachable(failed, partsById[failed]);
     else if (tagWanted) body = emptyState(`Nothing tagged "${collection.tag(tagWanted).name}"`, 'Drag a playlist onto this tag above, or right-click it and choose Tags….');
     else if (waiting) body = loading();
     else body = emptyState('No playlists yet', 'Playlists you make in Apple Music, Spotify or YouTube Music, or save in Tint, show up here. Paste a YouTube or Spotify playlist link in the search box to open one.');
@@ -1520,7 +1559,7 @@ function playlistsView() {
       onclick: openNewPlaylist,
     }, h('span', { class: 'btn-icon', icon: 'plus' }), 'New playlist');
     fill(el,
-      pageHead('Playlists', [plural(items.length, 'playlist'), ...notes].join('. '),
+      pageHead('Playlists', libraryLine(plural(items.length, 'playlist'), partsById),
         !showFilterBar && newPlaylistBtn,
         choices.length > 2 && segmented('Show playlists from', choices, source, (v) => { memory.playlistSource = v; draw(); }, { iconsOnly: true })),
       showFilterBar ? tagFilter(allTags, tagWanted, (id) => { memory.playlistTag = id; draw(); }, newPlaylistBtn) : null,
@@ -1911,8 +1950,6 @@ function youtubePlaylistView({ scroller, params }) {
       : loading()),
   });
 }
-
-const SERVICE_NAMES = { apple: 'Apple Music', youtube: 'YouTube Music', spotify: 'Spotify' };
 
 function spotifyAlbumView({ scroller, params }) {
   if (!spotify.isSignedIn()) {
@@ -3472,9 +3509,17 @@ function settingsView({ scroller, params } = {}) {
     }
     discordStatus.textContent = text;
     discordStatus.dataset.state = state;
+    // While connecting it is asked again for a short while after Settings opens or the switch changes,
+    // then only when the window is come back to (after starting Discord, say).
+    clearTimeout(discordTimer);
+    if (state === 'wait' && !settingsGone && performance.now() < discordWatchUntil) discordTimer = setTimeout(drawDiscordStatus, 2000);
   }
 
-  const discordTimer = setInterval(drawDiscordStatus, 2000);
+  let discordTimer = 0;
+  let settingsGone = false;
+  let discordWatchUntil = performance.now() + 20000;
+  const watchDiscord = () => { discordWatchUntil = performance.now() + 20000; drawDiscordStatus(); };
+  window.addEventListener('focus', watchDiscord);
 
   function discordSection() {
     const id = h('input', {
@@ -3489,6 +3534,7 @@ function settingsView({ scroller, params } = {}) {
       }
       await savePrefs(value ? { discordAppId: value, discordEnabled: true } : { discordAppId: '', discordEnabled: false });
       id.blur();
+      discordWatchUntil = performance.now() + 20000;
       draw();
     };
     drawDiscordStatus();
@@ -3496,7 +3542,7 @@ function settingsView({ scroller, params } = {}) {
     return setSec('discord', 'Discord', 'discordMono',
       setRow("Show what I'm listening to",
         h('span', { class: 'discord-desc' }, 'Shows song, artist, cover and progress bar while playing. ', discordStatus),
-        toggleSwitch(prefs.discord.enabled, async (e) => { await savePrefs({ discordEnabled: e.target.checked }); drawDiscordStatus(); },
+        toggleSwitch(prefs.discord.enabled, async (e) => { await savePrefs({ discordEnabled: e.target.checked }); watchDiscord(); },
           { disabled: !prefs.discord.appId, label: "Show what I'm listening to on Discord" })),
       h('div', { class: 'set-row is-stack' },
         field('Application ID', h('div', { class: 'id-row' }, id, button('Save', saveId, 'primary')),
@@ -3519,7 +3565,7 @@ function settingsView({ scroller, params } = {}) {
 
   function cacheSection() {
     const summary = !cacheSize ? 'Counting…'
-      : cacheSize.count ? `${plural(cacheSize.count, 'page')} kept, ${sizeText(cacheSize.bytes)}.`
+      : cacheSize.count ? `${plural(cacheSize.count, 'copy', 'copies')} kept, ${sizeText(cacheSize.bytes)}.`
         : 'Nothing kept yet.';
     const keep = [[7, '1 week'], [14, '2 weeks'], [30, '1 month'], [90, '3 months'], [365, '1 year'], [0, 'Never']];
     return setSec('data', 'Data & cache', 'database',
@@ -3544,13 +3590,13 @@ function settingsView({ scroller, params } = {}) {
           }, h('span', { class: 'btn-icon', icon: 'download' }), exporting ? 'Exporting…' : 'Export'),
           button('Import', () => pickBackup(draw)),
           exported && h('button', { class: 'text-btn', title: exported, onclick: () => backup.show(exported) }, 'Show file'))),
-      setRow('Keep opened pages for', 'Albums and playlists you open are cached so they load instantly. Saved playlists always keep their songs.',
+      setRow('Keep opened pages for', 'Albums and playlists you open, your libraries and lyrics in romaji are kept so they load instantly. Saved playlists always keep their songs.',
         select('Forget pages not opened or played for', keep.map(([days, text]) => [String(days), text]), String(prefs.cacheKeepDays ?? 30),
           async (v) => { await savePrefs({ cacheKeepDays: Number(v) }); loadCacheSize(); })),
       setRow('Cached pages', summary,
         button('Clear cache', async () => {
           const { gone } = await pagecache.clear();
-          toast(gone ? `Cleared ${plural(gone, 'page')}` : 'There was nothing to clear');
+          toast(gone ? `Cleared ${plural(gone, 'copy', 'copies')}` : 'There was nothing to clear');
           loadCacheSize();
         })));
   }
@@ -3727,7 +3773,9 @@ function settingsView({ scroller, params } = {}) {
     el,
     refresh: (why) => { if (why !== 'track') draw(); },
     destroy: () => {
-      clearInterval(discordTimer);
+      settingsGone = true;
+      clearTimeout(discordTimer);
+      window.removeEventListener('focus', watchDiscord);
       scroller?.removeEventListener('scroll', onScroll);
     },
   };

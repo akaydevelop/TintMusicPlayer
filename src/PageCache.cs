@@ -68,6 +68,15 @@ static class PageCache
         }
     }
 
+    /// <summary>Drops one page's copy.</summary>
+    public static void Forget(string key)
+    {
+        lock (Gate)
+        {
+            try { File.Delete(FileOf(key)); } catch { }
+        }
+    }
+
     public static (int Count, long Bytes) Size()
     {
         lock (Gate)

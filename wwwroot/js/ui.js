@@ -89,12 +89,28 @@ const ICONS = {
   terminal: '<path d="M12 19h8M4 17l6-6-6-6"/>',
   palette: '<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>',
   database: '<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M3 5v14a9 3 0 0 0 18 0V5"/><path d="M3 12a9 3 0 0 0 18 0"/>',
+  // Solid twins of the glyphs that can be "on" (where you are, or switched on): see iconPair.
+  homeOn: '<path fill="currentColor" stroke="none" d="M3 10a2 2 0 0 1 .709-1.528l7-6a2 2 0 0 1 2.582 0l7 6A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2h-4v-7a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v7H5a2 2 0 0 1-2-2z"/>',
+  usersOn: '<circle cx="9" cy="7" r="4.2" fill="currentColor" stroke="none"/><path fill="currentColor" stroke="none" d="M1.8 21v-1.6A4.6 4.6 0 0 1 6.4 14.8h5.2a4.6 4.6 0 0 1 4.6 4.6V21z"/><path d="M15.6 3a4.2 4.2 0 0 1 0 8.2M19 15.2a4.2 4.2 0 0 1 3.2 4.1V21" stroke-width="2.2"/>',
+  settingsOn: '<path d="M3 5h18M3 12h18M3 19h18" stroke-width="2"/><circle cx="14" cy="5" r="2.6" fill="currentColor" stroke="none"/><circle cx="8" cy="12" r="2.6" fill="currentColor" stroke="none"/><circle cx="16" cy="19" r="2.6" fill="currentColor" stroke="none"/>',
+  lyricsOn: '<path fill="currentColor" stroke="none" fill-rule="evenodd" d="M22 17a2 2 0 0 1-2 2H6.828a2 2 0 0 0-1.414.586l-2.202 2.202A.71.71 0 0 1 2 21.286V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2zM7 6.1h8v1.8H7zm0 4h10v1.8H7zm0 4h6v1.8H7z"/>',
+  shuffleOn: '<path d="m18 14 4 4-4 4m0-20 4 4-4 4" stroke-width="2.5"/><path d="M2 18h1.973a4 4 0 0 0 3.3-1.7l5.454-8.6a4 4 0 0 1 3.3-1.7H22M2 6h1.972a4 4 0 0 1 3.6 2.2M22 18h-6.041a4 4 0 0 1-3.3-1.8l-.359-.45" stroke-width="2.5"/>',
+  repeatOn: '<path d="m17 2 4 4-4 4" stroke-width="2.5"/><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4" stroke-width="2.5"/><path d="M21 13v1a4 4 0 0 1-4 4H3" stroke-width="2.5"/>',
+  repeatOneOn: '<path d="m17 2 4 4-4 4" stroke-width="2.5"/><path d="M3 11v-1a4 4 0 0 1 4-4h14M7 22l-4-4 4-4" stroke-width="2.5"/><path d="M21 13v1a4 4 0 0 1-4 4H3m8-8h1v4" stroke-width="2.5"/>',
   // Official Simple Icons monochrome paths for subtle source indicators beside artist names (inherit currentColor).
   appleMono: '<path fill="currentColor" stroke="none" d="M23.994 6.124a9.23 9.23 0 00-.24-2.19c-.317-1.31-1.062-2.31-2.18-3.043a5.022 5.022 0 00-1.877-.726 10.496 10.496 0 00-1.564-.15c-.04-.003-.083-.01-.124-.013H5.986c-.152.01-.303.017-.455.026-.747.043-1.49.123-2.193.4-1.336.53-2.3 1.452-2.865 2.78-.192.448-.292.925-.363 1.408-.056.392-.088.785-.1 1.18 0 .032-.007.062-.01.093v12.223c.01.14.017.283.027.424.05.815.154 1.624.497 2.373.65 1.42 1.738 2.353 3.234 2.801.42.127.856.187 1.293.228.555.053 1.11.06 1.667.06h11.03a12.5 12.5 0 001.57-.1c.822-.106 1.596-.35 2.295-.81a5.046 5.046 0 001.88-2.207c.186-.42.293-.87.37-1.324.113-.675.138-1.358.137-2.04-.002-3.8 0-7.595-.003-11.393zm-6.423 3.99v5.712c0 .417-.058.827-.244 1.206-.29.59-.76.962-1.388 1.14-.35.1-.706.157-1.07.173-.95.045-1.773-.6-1.943-1.536a1.88 1.88 0 011.038-2.022c.323-.16.67-.25 1.018-.324.378-.082.758-.153 1.134-.24.274-.063.457-.23.51-.516a.904.904 0 00.02-.193c0-1.815 0-3.63-.002-5.443a.725.725 0 00-.026-.185c-.04-.15-.15-.243-.304-.234-.16.01-.318.035-.475.066-.76.15-1.52.303-2.28.456l-2.325.47-1.374.278c-.016.003-.032.01-.048.013-.277.077-.377.203-.39.49-.002.042 0 .086 0 .13-.002 2.602 0 5.204-.003 7.805 0 .42-.047.836-.215 1.227-.278.64-.77 1.04-1.434 1.233-.35.1-.71.16-1.075.172-.96.036-1.755-.6-1.92-1.544-.14-.812.23-1.685 1.154-2.075.357-.15.73-.232 1.108-.31.287-.06.575-.116.86-.177.383-.083.583-.323.6-.714v-.15c0-2.96 0-5.922.002-8.882 0-.123.013-.25.042-.37.07-.285.273-.448.546-.518.255-.066.515-.112.774-.165.733-.15 1.466-.296 2.2-.444l2.27-.46c.67-.134 1.34-.27 2.01-.403.22-.043.442-.088.663-.106.31-.025.523.17.554.482.008.073.012.148.012.223.002 1.91.002 3.822 0 5.732z"/>',
   youtubeMono: '<path fill="currentColor" stroke="none" d="M12 0C5.376 0 0 5.376 0 12s5.376 12 12 12 12-5.376 12-12S18.624 0 12 0zm0 19.104c-3.924 0-7.104-3.18-7.104-7.104S8.076 4.896 12 4.896s7.104 3.18 7.104 7.104-3.18 7.104-7.104 7.104zm0-13.332c-3.432 0-6.228 2.796-6.228 6.228S8.568 18.228 12 18.228s6.228-2.796 6.228-6.228S15.432 5.772 12 5.772zM9.684 15.54V8.46L15.816 12l-6.132 3.54z"/>',
   spotifyMono: '<g transform="scale(0.09375)"><path fill="currentColor" stroke="none" d="M127.999236,0 C57.3087105,0 0,57.3085507 0,128.000764 C0,198.696035 57.3087105,256 127.999236,256 C198.697403,256 256,198.696035 256,128.000764 C256,57.3131363 198.697403,0.00611405337 127.997707,0.00611405337 L127.999236,0 Z M186.69886,184.613841 C184.406145,188.373984 179.48445,189.566225 175.724397,187.258169 C145.671485,168.900724 107.838626,164.743168 63.2835265,174.923067 C58.990035,175.901315 54.7102999,173.211132 53.7320747,168.916009 C52.7492641,164.620887 55.428684,160.34105 59.7328748,159.362801 C108.491286,148.222996 150.314998,153.019471 184.054595,173.639116 C187.814648,175.947171 189.00686,180.853699 186.69886,184.613841 L186.69886,184.613841 Z M202.365748,149.76068 C199.476927,154.456273 193.33245,155.938931 188.640026,153.050041 C154.234012,131.90153 101.787386,125.776777 61.0916907,138.130222 C55.8138602,139.724462 50.2395052,136.749975 48.6376614,131.481189 C47.0480455,126.203233 50.0239899,120.639444 55.2926496,119.034505 C101.778216,104.929384 159.568396,111.761839 199.079523,136.042273 C203.771946,138.931163 205.254569,145.075787 202.365748,149.762209 L202.365748,149.76068 Z M203.710807,113.467659 C162.457218,88.964062 94.394144,86.7110334 55.0068244,98.6655362 C48.6819873,100.58382 41.9933726,97.0132133 40.0766627,90.6882251 C38.1599527,84.3601798 41.7274177,77.675991 48.0568402,75.7531212 C93.2707135,62.0270714 168.433562,64.6790421 215.929451,92.8755277 C221.63067,96.2520136 223.495412,103.599577 220.117478,109.281061 C216.754829,114.970188 209.38757,116.845674 203.716921,113.467659 L203.710807,113.467659 Z"/></g>',
   discordMono: '<path fill="currentColor" stroke="none" d="M20.317 4.37a19.791 19.791 0 0 0-4.885-1.515.074.074 0 0 0-.079.037c-.21.375-.444.864-.608 1.25a18.27 18.27 0 0 0-5.487 0 12.64 12.64 0 0 0-.617-1.25.077.077 0 0 0-.079-.037A19.736 19.736 0 0 0 3.677 4.37a.07.07 0 0 0-.032.027C.533 9.046-.32 13.58.099 18.057a.082.082 0 0 0 .031.057 19.9 19.9 0 0 0 5.993 3.03.078.078 0 0 0 .084-.028c.462-.63.874-1.295 1.226-1.994.021-.041.001-.09-.041-.106a13.107 13.107 0 0 1-1.872-.892.077.077 0 0 1-.008-.128 10.2 10.2 0 0 0 .372-.292.074.074 0 0 1 .077-.01c3.928 1.793 8.18 1.793 12.062 0a.074.074 0 0 1 .078.01c.12.098.246.198.373.292a.077.077 0 0 1-.006.127 12.299 12.299 0 0 1-1.873.892.077.077 0 0 0-.041.107c.36.698.772 1.362 1.225 1.993a.076.076 0 0 0 .084.028 19.839 19.839 0 0 0 6.002-3.03.077.077 0 0 0 .032-.054c.5-5.177-.838-9.674-3.549-13.66a.061.061 0 0 0-.031-.028zM8.02 15.33c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.956-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.956 2.418-2.157 2.418zm7.975 0c-1.183 0-2.157-1.085-2.157-2.419 0-1.333.955-2.419 2.157-2.419 1.21 0 2.176 1.096 2.157 2.42 0 1.333-.946 2.418-2.157 2.418z"/>',
 };
+
+/**
+ * A glyph that turns solid when its button is on: the outline and its solid twin, stacked, and
+ * crossfaded by the button's state (aria-current, aria-pressed, is-here or is-live; see app.css).
+ */
+export function iconPair(name) {
+  return `<span class="ic-pair">${icon(name).replace('<svg ', '<svg class="ic-off" ')}${icon(name + 'On').replace('<svg ', '<svg class="ic-on" ')}</span>`;
+}
 
 export function icon(name) {
   if (BRAND_ICONS[name]) {
@@ -119,7 +135,21 @@ export function fmtLength(seconds) {
   return mins ? `${part(hrs, 'hour')} ${part(mins, 'minute')}` : part(hrs, 'hour');
 }
 
-export const plural = (n, word) => `${n.toLocaleString()} ${word}${n === 1 ? '' : 's'}`;
+/** A person in a Jam: their initial on a colour of their own (the same on every PC, from their id). */
+export function face(person, cls = '') {
+  const hue = [...String(person.id)].reduce((a, c) => (a * 31 + c.charCodeAt(0)) % 360, 17);
+  const el = h('span', { class: 'face ' + cls, title: person.me ? `${person.name} (you)` : person.name },
+    (person.name || '?').trim().charAt(0).toUpperCase() || '?');
+  el.style.setProperty('--face-hue', hue);
+  return el;
+}
+
+/** A few faces overlapping, the newest growing in. `known`: ids drawn last time (or null on a first draw). */
+export function faces(people, known = null, max = 4) {
+  return h('span', { class: 'faces' }, people.slice(0, max).map((p) => face(p, known && !known.has(p.id) ? 'is-new' : '')));
+}
+
+export const plural = (n, word, many = word + 's') => `${n.toLocaleString()} ${n === 1 ? word : many}`;
 
 export function debounce(fn, ms) {
   let timer;
@@ -251,8 +281,17 @@ let openMenuClose = null;
 export function closeMenu() {
   const onClose = openMenuClose;
   openMenuClose = null;
-  openMenu?.remove();
+  const menu = openMenu;
   openMenu = null;
+  // It shrinks back toward where it came from as it fades, then goes.
+  if (menu) {
+    menu.classList.add('is-closing');
+    menu.inert = true;
+    // A panel shown again straight away (showPopover reuses its element) stays.
+    const gone = () => { if (openMenu !== menu) menu.remove(); };
+    menu.addEventListener('animationend', gone, { once: true });
+    setTimeout(gone, 300);
+  }
   onClose?.();
 }
 
@@ -292,8 +331,12 @@ export function showMenu(x, y, items) {
   });
   document.body.append(menu);
   // Measured by layout size: the menu is still growing into place, so it is drawn smaller than it is.
-  menu.style.left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8)) + 'px';
-  menu.style.top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8)) + 'px';
+  const left = Math.max(8, Math.min(x, window.innerWidth - menu.offsetWidth - 8));
+  const top = Math.max(8, Math.min(y, window.innerHeight - menu.offsetHeight - 8));
+  menu.style.left = left + 'px';
+  menu.style.top = top + 'px';
+  // Grows out of (and shrinks back into) the point it was opened from.
+  menu.style.transformOrigin = `${x - left}px ${y - top}px`;
   openMenu = menu;
   menu.querySelector('button')?.focus();
 }
@@ -302,6 +345,8 @@ export function showMenu(x, y, items) {
 export function showPopover(x, y, panel, { onClose = null, anchor = null, align = 'left' } = {}) {
   closeMenu();
   panel.classList.add('menu');
+  panel.classList.remove('is-closing');
+  panel.inert = false;
   document.body.append(panel);
   const w = panel.offsetWidth, height = panel.offsetHeight;
   let left = align === 'right' && anchor ? anchor.right - w : x;

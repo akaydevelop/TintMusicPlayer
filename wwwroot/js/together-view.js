@@ -4,7 +4,7 @@
 import * as together from './together.js';
 import * as player from './player.js';
 import { codeIn, showCode, linkFor } from './relay.js';
-import { h, fill, cover, copyText, toast } from './ui.js';
+import { h, fill, cover, copyText, toast, face } from './ui.js';
 
 const SERVICE_ICONS = { apple: 'appleMono', youtube: 'youtubeMono', spotify: 'spotifyMono', pc: 'pc' };
 
@@ -71,9 +71,9 @@ export function togetherView({ params } = {}) {
     return [
       section('You', 'user', h('div', { class: 'set-row is-stack' }, nameField())),
       section('Listen together', 'users',
-        row('Start a session', 'You choose the music. Friends join with a code and can add songs to your queue.',
+        row('Start a Jam', 'Friends join with a code. Everyone adds songs, and they take turns in Up next.',
           button('Start', start, 'primary')),
-        row('Join a session', 'Paste the code or the whole message a friend sent you.',
+        row('Join a Jam', 'Paste the code or the whole message a friend sent you.',
           h('div', { class: 'tg-join' }, h('label', { class: 'field tg-field' }, codeBox), button('Join', joinTyped, typed ? 'primary' : '')),
           { stack: true })),
       section('How it works', 'note',
@@ -82,12 +82,39 @@ export function togetherView({ params } = {}) {
     ];
   }
 
+  // What was shown last time, so only what changed moves: whole cards when the role changes, a
+  // person growing in or shrinking out of the list, a new song's cover and title.
+  let shownRole;
+  let shownPeople = new Map(); // id → person
+  let shownSong = null;
+  let leaving = []; // people who just left, drawn once more while they shrink away
+  let leaveTimer = 0;
+  let joinsMove = false; // false on the first draw of a role, when the whole card arrives anyway
+  let freshSong = null;  // a new song, until the next frame: a second draw straight after keeps its entrance
+
   function people(list) {
-    if (!list.length) return h('p', { class: 'quiet tg-empty' }, 'No one has joined yet. Send them the invite.');
-    return h('ul', { class: 'tg-people' }, list.map((p) => h('li', {},
-      h('span', { class: 'tg-avatar', 'aria-hidden': 'true' }, (p.name || '?').trim().charAt(0).toUpperCase()),
+    const all = [...list, ...leaving.filter((p) => !list.some((q) => q.id === p.id))];
+    if (!all.length) return h('p', { class: 'quiet tg-empty' }, 'No one has joined yet. Send them the invite.');
+    return h('ul', { class: 'tg-people' }, all.map((p) => h('li', {
+      class: leaving.includes(p) ? 'tg-leave' : joinsMove && !shownPeople.has(p.id) ? 'tg-join' : null,
+    },
+      face(p, 'tg-avatar'),
       h('span', { class: 'tg-name' }, p.name, p.host && h('span', { class: 'tg-badge' }, 'Host')),
       serviceMarks(p.services))));
+  }
+
+  // Whose turn it is in Up next (or that songs play in order), and how to change it.
+  function turns() {
+    const { jam, role } = together.session;
+    const order = together.turnOrder();
+    const how = role === 'host' ? 'Change it with the Music Together button at the top.' : null;
+    if (!jam.turns) return section('In order', 'listStart', row('Songs play in the order they were added', how));
+    return section('Taking turns', 'listStart', h('div', { class: 'set-row is-stack' },
+      order.length
+        ? h('div', { class: 'tg-turns' }, order.map((p, i) => h('span', { class: 'tg-turn' + (i === 0 ? ' is-up' : '') },
+          face(p), h('span', {}, p.me ? 'You' : p.name), i === 0 && h('span', { class: 'tg-turn-next' }, 'next'))))
+        : h('p', { class: 'quiet tg-empty' }, 'Up next is empty. Anyone can add songs.'),
+      how && h('p', { class: 'quiet tg-empty' }, how)));
   }
 
   function hosting() {
@@ -95,7 +122,7 @@ export function togetherView({ params } = {}) {
     // One line, so it survives being pasted into a single-line box (which drops line breaks).
     const invite = `Listen with me on Tint! Open ${linkFor(code)} or paste the code ${showCode(code)} into Tint's search box.`;
     return [
-      section('You are hosting', 'users',
+      section('You are hosting a Jam', 'users',
         h('div', { class: 'set-row is-stack' },
           h('div', { class: 'set-row-head' },
             h('div', { class: 'set-lbl' }, h('b', {}, 'Invite code'), relayLine()),
@@ -103,8 +130,9 @@ export function togetherView({ params } = {}) {
               button('Copy invite', () => copyText(invite, 'Invite copied. Send it to whoever you want to listen with.'), 'primary'),
               button('Copy code', () => copyText(showCode(code), 'Code copied')))),
           h('p', { class: 'tg-code', 'aria-label': 'Invite code' }, showCode(code))),
-        row('End session', 'Everyone stops following. Your music carries on.', button('End', () => together.leave()))),
+        row('End Jam', 'Everyone stops following. Your music carries on.', button('End', () => together.leave()))),
       section(`Listening (${together.session.people.length})`, 'user', h('div', { class: 'set-row is-stack' }, people(together.session.people))),
+      turns(),
     ];
   }
 
@@ -127,9 +155,11 @@ export function togetherView({ params } = {}) {
           : row('Nothing playing yet', `When ${s.hostName} plays something, it plays here too.`),
         s.detached && row('Paused here', 'Press play to catch up with the others.'),
         s.hostQuiet && row(`Waiting for ${s.hostName}`, 'Their Tint hasn\'t been heard from for a little while. It may be reconnecting.'),
-        row('Add songs', `Play, Play next and Add to queue anywhere in Tint send songs to ${s.hostName}'s queue.`),
+        row('Add songs', `Play, Play next and Add to queue anywhere in Tint send songs to ${s.hostName}'s queue.`
+          + (s.jam.open ? ' Play, pause and skip work for everyone.' : '')),
         row('Leave', relayLine(), button('Leave', () => together.leave()))),
-      section('In this session', 'user', h('div', { class: 'set-row is-stack' }, people(s.people))),
+      section('In this Jam', 'user', h('div', { class: 'set-row is-stack' }, people(s.people))),
+      turns(),
     ];
   }
 
@@ -142,6 +172,24 @@ export function togetherView({ params } = {}) {
     const role = together.session.role;
     // Typing in a field mustn't be interrupted by a redraw.
     if (!role && el.contains(document.activeElement) && document.activeElement.tagName === 'INPUT' && el.childElementCount) return;
+    const list = together.session.people || [];
+    const roleChanged = role !== shownRole;
+    if (roleChanged) { shownPeople = new Map(); leaving = []; }
+    else {
+      const gone = [...shownPeople.values()].filter((p) => !list.some((q) => q.id === p.id));
+      if (gone.length) {
+        leaving = [...leaving, ...gone];
+        clearTimeout(leaveTimer);
+        leaveTimer = setTimeout(() => { leaving = []; draw(); }, 360);
+      }
+    }
+    const song = together.session.now ? `${together.session.now.title}\n${together.session.now.artist}` : null;
+    const songChanged = !roleChanged && song && (song !== shownSong || song === freshSong);
+    if (songChanged && song !== freshSong) {
+      freshSong = song;
+      requestAnimationFrame(() => { freshSong = null; });
+    }
+    joinsMove = !roleChanged;
     fill(el,
       h('header', { class: 'page-head' },
         h('div', { class: 'page-head-text' },
@@ -149,16 +197,24 @@ export function togetherView({ params } = {}) {
           h('p', { class: 'quiet' }, 'Listen at the same moment as friends on other PCs, each through the services they have.'))),
       h('div', { class: 'set-main' },
         role === 'host' ? hosting() : role === 'guest' ? following() : role === 'joining' ? joining() : idle()));
+    if (roleChanged) {
+      el.querySelectorAll('.set-sec').forEach((sec, i) => { sec.classList.add('tg-arrive'); sec.style.animationDelay = `${i * 50}ms`; });
+    }
+    if (songChanged) el.querySelector('.tg-now')?.classList.add('tg-next');
+    shownRole = role;
+    shownSong = song;
+    shownPeople = new Map(list.map((p) => [p.id, p]));
   }
 
   const off = together.onChange(draw);
   // A song that fails to play here is told on the page as well.
   let shownError = null;
   const offPlayer = player.on((kind) => {
+    if ((kind === 'queue' || kind === 'track') && together.session.role === 'host') { draw(); return; }
     if (kind !== 'state' || together.session.role !== 'guest' || player.state.error === shownError) return;
     shownError = player.state.error;
     draw();
   });
   draw();
-  return { el, destroy: () => { off(); offPlayer(); } };
+  return { el, destroy: () => { off(); offPlayer(); clearTimeout(leaveTimer); } };
 }

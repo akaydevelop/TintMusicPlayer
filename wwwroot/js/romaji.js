@@ -3,9 +3,14 @@
 // gives their readings. Its dictionary is fetched by the host the first time (JapaneseDictionary.cs).
 // Spelling is Hepburn as lyric sites write it: long vowels doubled ("dou", "kooru"), no macrons.
 
+import * as pagecache from './pagecache.js';
+
 export const hasJapanese = (text) => /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}]/u.test(text || '');
 
 let tokenizer = null;
+// The dictionary takes about 130 MB once read, so it is let go a minute after the last lyrics it read.
+const KEEP_READER_MS = 60_000;
+let letGo = 0;
 
 function loadScript() {
   if (window.kuromoji) return Promise.resolve();
@@ -29,10 +34,32 @@ function ready() {
   return tokenizer;
 }
 
-/** Each text in romaji; texts without Japanese come back as they are. */
+/** A short fingerprint of a song's lines, to keep its romaji by. */
+function fingerprint(texts) {
+  let a = 0x811c9dc5, b = 0x9e3779b9;
+  for (const ch of texts.join('\n')) {
+    const c = ch.codePointAt(0);
+    a = Math.imul(a ^ c, 0x01000193) >>> 0;
+    b = Math.imul(b ^ c, 0x5bd1e995) >>> 0;
+  }
+  return a.toString(36) + b.toString(36);
+}
+
+/**
+ * Each text in romaji; texts without Japanese come back as they are. Songs read before come from
+ * the cache, so the dictionary is only loaded for lyrics it hasn't seen.
+ */
 export async function romanize(texts) {
+  const href = `romaji:${fingerprint(texts)}`;
+  const kept = await pagecache.read(href);
+  if (Array.isArray(kept?.lines) && kept.lines.length === texts.length) return kept.lines;
+  clearTimeout(letGo);
   const reader = await ready();
-  return texts.map((text) => (hasJapanese(text) ? lineOf(reader.tokenize(text)) : text));
+  const lines = texts.map((text) => (hasJapanese(text) ? lineOf(reader.tokenize(text)) : text));
+  pagecache.keep(href, { lines });
+  clearTimeout(letGo);
+  letGo = setTimeout(() => { tokenizer = null; }, KEEP_READER_MS);
+  return lines;
 }
 
 // ---- kana to Latin letters ----------------------------------------------------------------------

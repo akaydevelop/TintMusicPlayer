@@ -127,9 +127,20 @@ sealed partial class Lyrics(YouTube youtube)
         foreach (var i in part) translated[i] = (await AskGoogle(lines[i], language)).ReplaceLineEndings(" ").Trim();
     }
 
+    // Google answers the first connection a program opens with its "Sorry…" page (429) more often than
+    // not, and closes it; the next connection is let through. So a 429 is asked again a moment later.
+    static readonly int[] TranslateRetryMs = [300, 1200];
+
     static async Task<string> AskGoogle(string text, string language)
     {
-        using var reply = await Http.PostAsync(GoogleTranslate + Uri.EscapeDataString(language), new FormUrlEncodedContent([new("q", text)]));
+        var reply = await Http.PostAsync(GoogleTranslate + Uri.EscapeDataString(language), new FormUrlEncodedContent([new("q", text)]));
+        for (int attempt = 0; reply.StatusCode == System.Net.HttpStatusCode.TooManyRequests && attempt < TranslateRetryMs.Length; attempt++)
+        {
+            reply.Dispose();
+            await Task.Delay(TranslateRetryMs[attempt]);
+            reply = await Http.PostAsync(GoogleTranslate + Uri.EscapeDataString(language), new FormUrlEncodedContent([new("q", text)]));
+        }
+        using var _ = reply;
         reply.EnsureSuccessStatusCode();
         using var doc = JsonDocument.Parse(await reply.Content.ReadAsStringAsync());
         // [[["translated sentence", "original sentence", ...], ...], ...]

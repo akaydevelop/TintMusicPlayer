@@ -3,6 +3,7 @@
 
 import { get } from './api.js';
 import { bestMatch, sameName } from './match.js';
+import { libraryShelf } from './library-shelf.js';
 
 const MUSICKIT_URL = 'https://js-cdn.music.apple.com/musickit/v3/musickit.js';
 
@@ -97,14 +98,14 @@ export async function init() {
 export async function signIn() {
   if (!music) throw new Error('Apple Music is not set up yet.');
   await music.authorize();
-  clearLibrary();
+  clearLibrary({ forget: true });
   changed();
 }
 
 export async function signOut() {
   if (!music) return;
   await music.unauthorize();
-  clearLibrary();
+  clearLibrary({ forget: true });
   changed();
 }
 
@@ -235,7 +236,7 @@ async function eachPage(path, params, onPage, { max = 20000 } = {}) {
   while (offset < max) {
     const page = await call(path, { ...params, limit: 100, offset });
     const items = page.data || [];
-    if (items.length) onPage(items);
+    if (items.length && onPage(items) === false) break;
     if (!page.next || !items.length) break;
     offset += items.length;
   }
@@ -334,40 +335,32 @@ function toCard(r) {
 
 // ---- the signed-in library ----------------------------------------------------------------------
 
-const lib = {
-  albums: { items: [], state: 'idle' },
-  songs: { items: [], state: 'idle' },
-  playlists: { items: [], state: 'idle' },
-  favorites: { items: [], state: 'idle', playlistId: null },
+const lib = { favorites: { items: [], state: 'idle', playlistId: null } };
+
+const shelf = (kind, path, map) => libraryShelf('apple', kind, {
+  signedIn: isSignedIn,
+  changed: () => changed(),
+  fetchAll: (add) => eachPage(path, {}, (items) => add(items.map(map).filter(Boolean))),
+});
+const shelves = {
+  albums: shelf('albums', '/v1/me/library/albums', toAlbum),
+  songs: shelf('songs', '/v1/me/library/songs', (r) => (isSong(r) ? toSong(r) : null)),
+  playlists: shelf('playlists', '/v1/me/library/playlists', toPlaylist),
 };
 
-function clearLibrary() {
-  for (const part of Object.values(lib)) {
-    part.items = [];
-    part.state = 'idle';
-    part.error = null;
-    if ('playlistId' in part) part.playlistId = null;
-  }
+function clearLibrary({ forget = false } = {}) {
+  for (const s of Object.values(shelves)) s.clear({ forget });
+  Object.assign(lib.favorites, { items: [], state: 'idle', error: null, playlistId: null });
 }
 
-function loadPart(name, path, map) {
-  const part = lib[name];
-  if (part.state !== 'idle' || !isSignedIn()) return part;
-  part.state = 'loading';
-  eachPage(path, {}, (items) => {
-    part.items = part.items.concat(items.map(map).filter(Boolean));
-    changed();
-  }).then(
-    () => { part.state = 'done'; changed(); },
-    (e) => { part.state = 'error'; part.error = e?.message || String(e); changed(); },
-  );
-  return part;
+/** Each returns { items, state } straight away: the copy saved last time, or filled in as pages arrive. */
+export const libraryAlbums = () => shelves.albums.read();
+export const librarySongs = () => shelves.songs.read();
+export const libraryPlaylists = () => shelves.playlists.read();
+/** Asks Apple Music for the whole library again. */
+export function refreshLibrary() {
+  for (const s of Object.values(shelves)) s.refresh();
 }
-
-/** Each returns { items, state } straight away and fills in as pages arrive (see onChange). */
-export const libraryAlbums = () => loadPart('albums', '/v1/me/library/albums', toAlbum);
-export const librarySongs = () => loadPart('songs', '/v1/me/library/songs', (r) => (isSong(r) ? toSong(r) : null));
-export const libraryPlaylists = () => loadPart('playlists', '/v1/me/library/playlists', toPlaylist);
 
 /** Loads the user's Apple Music Favorite Songs playlist (for Tint's unified Liked songs). */
 export function favoriteSongs() {
@@ -376,7 +369,7 @@ export function favoriteSongs() {
   part.state = 'loading';
   (async () => {
     // Wait for playlists or fetch them directly to find the Favorite Songs playlist ID.
-    let fav = lib.playlists.items.find((p) => p.isFavorites);
+    let fav = libraryPlaylists().items.find((p) => p.isFavorites);
     if (!fav) {
       const found = [];
       await eachPage('/v1/me/library/playlists', {}, (items) => {
@@ -473,8 +466,7 @@ export async function createPlaylist(title, tracks = []) {
   const card = created ? toPlaylist(created) : null;
   if (card) {
     card.canEdit = true;
-    lib.playlists.items = [card, ...lib.playlists.items];
-    changed();
+    shelves.playlists.edit((items) => [card, ...items]);
   }
   return card;
 }
@@ -494,8 +486,7 @@ export async function removePlaylist(playlistId) {
   } catch (e) {
     throw new Error("Apple Music doesn't allow third-party apps to delete library playlists. Delete it in Apple Music, or remove its saved copy from Tint.");
   }
-  lib.playlists.items = lib.playlists.items.filter((p) => p.id !== playlistId);
-  changed();
+  shelves.playlists.edit((items) => items.filter((p) => p.id !== playlistId));
 }
 
 // ---- detail pages -------------------------------------------------------------------------------

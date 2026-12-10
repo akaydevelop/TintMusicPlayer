@@ -1,6 +1,6 @@
 // Starts everything and moves between pages.
 
-import { $, icon, debounce, closeMenu, toast } from './ui.js';
+import { $, h, fill, icon, iconPair, debounce, closeMenu, showPopover, faces, toast } from './ui.js';
 import * as player from './player.js';
 import * as apple from './apple.js';
 import * as youtube from './youtube.js';
@@ -143,14 +143,63 @@ function initTitlebar() {
   syncTitle();
 }
 
+// ---- the Jam menu: the Music Together button, while in a session -------------------------------
+
+let jamPanel = null;
+let jamClosedAt = 0;
+
+/** What the Jam menu shows: who is in, the host's two switches (a guest sees how it runs), the way out. */
+function fillJam() {
+  const s = together.session;
+  if (!jamPanel || !(s.role === 'host' || s.role === 'guest')) { if (jamPanel) closeMenu(); return; }
+  const host = s.role === 'host';
+  const onPage = location.hash.startsWith('#/together');
+  const toggle = (checked, label, change) => h('label', { class: 'switch' },
+    h('input', { type: 'checkbox', checked, 'aria-label': label, onchange: (e) => change(e.target.checked) }),
+    h('span', { class: 'switch-track', 'aria-hidden': 'true' }));
+  const option = (title, desc, control) => h('div', { class: 'jam-opt' },
+    h('span', { class: 'jam-opt-text' }, h('b', {}, title), h('span', {}, desc)), control);
+  const people = together.everyone();
+  fill(jamPanel,
+    h('div', { class: 'jam-head' },
+      h('b', {}, host ? 'Your Jam' : `${s.hostName || 'A friend'}'s Jam`),
+      faces(people, null, 6)),
+    host
+      ? [option('Take turns', 'Up next alternates between people', toggle(s.jam.turns, 'Take turns', (on) => together.setJam({ turns: on }))),
+        option('Everyone can control', 'Play, pause and skip for everyone', toggle(s.jam.open, 'Everyone can control', (on) => together.setJam({ open: on })))]
+      : h('p', { class: 'jam-note' },
+        (s.jam.turns ? 'Songs take turns between everyone. ' : 'Songs play in the order they were added. ')
+        + (s.jam.open ? 'Everyone can play, pause and skip.' : `${s.hostName || 'The host'} plays, pauses and skips; you can add songs.`)),
+    h('div', { class: 'jam-actions' },
+      !onPage && h('button', { class: 'btn primary', type: 'button', onclick: () => { closeMenu(); location.hash = '#/together'; } }, 'Open Jam'),
+      h('button', { class: 'btn', type: 'button', onclick: () => { closeMenu(); together.leave(); } }, host ? 'End Jam' : 'Leave')));
+}
+
+function initJamMenu() {
+  const button = $('b-together');
+  button.addEventListener('click', (e) => {
+    const role = together.session.role;
+    if (role !== 'host' && role !== 'guest') return; // not in one: the page, to start or join
+    e.preventDefault();
+    // A click on the button while the menu is open closes it (the press already did).
+    if (jamPanel || Date.now() - jamClosedAt < 300) return;
+    jamPanel = h('div', { class: 'jam-menu', role: 'dialog', 'aria-label': 'Jam' });
+    fillJam();
+    const r = button.getBoundingClientRect();
+    showPopover(r.right, r.bottom + 6, jamPanel, { anchor: r, align: 'right', onClose: () => { jamPanel = null; jamClosedAt = Date.now(); } });
+  });
+  together.onChange(() => { if (jamPanel) fillJam(); });
+}
+
 function initBar() {
   initTitlebar();
   $('b-back').innerHTML = icon('back');
-  $('tab-start').innerHTML = icon('home');
+  $('tab-start').innerHTML = iconPair('home');
   $('b-mini').innerHTML = icon('mini');
-  $('b-together').innerHTML = icon('users');
+  $('b-together').innerHTML = iconPair('users');
   together.onChange(() => $('b-together').classList.toggle('is-live', !!together.session.role));
-  $('b-settings').innerHTML = icon('settings');
+  initJamMenu();
+  $('b-settings').innerHTML = iconPair('settings');
   $('search-icon').innerHTML = icon('search');
 
   $('b-back').addEventListener('click', () => history.back());

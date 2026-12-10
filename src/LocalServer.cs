@@ -317,6 +317,11 @@ sealed class LocalServer : IDisposable
                 await WriteJson(res, new { ok = true });
                 return;
 
+            case "cache/forget" when post:
+                if (req.QueryString["key"] is { Length: > 0 } forgetKey) PageCache.Forget(forgetKey);
+                await WriteJson(res, new { ok = true });
+                return;
+
             case "cache/size":
                 var (count, bytes) = PageCache.Size();
                 await WriteJson(res, new { count, bytes });
@@ -513,7 +518,11 @@ sealed class LocalServer : IDisposable
                 catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or System.Text.Json.JsonException or InvalidOperationException or IndexOutOfRangeException)
                 {
                     res.StatusCode = 502;
+#if DEBUG
+                    await WriteJson(res, new { error = "The translation service didn't answer. Try again in a moment.", detail = ex.ToString() });
+#else
                     await WriteJson(res, new { error = "The translation service didn't answer. Try again in a moment." });
+#endif
                 }
                 return;
 

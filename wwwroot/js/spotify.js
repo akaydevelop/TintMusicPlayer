@@ -6,6 +6,7 @@ import * as apple from './apple.js';
 import * as youtube from './youtube.js';
 import { prefs } from './prefs.js';
 import { bestMatch, sameName } from './match.js';
+import { libraryShelf } from './library-shelf.js';
 
 const API = 'https://api.spotify.com/v1';
 const SDK_URL = 'https://sdk.scdn.co/spotify-player.js';
@@ -44,7 +45,7 @@ export async function signIn() {
 export async function signOut() {
   disconnectPlayer();
   await post('/api/spotify/signout');
-  clearLibrary();
+  clearLibrary({ forget: true });
   await init();
 }
 
@@ -282,76 +283,59 @@ function toPlaylistCard(p) {
 
 // ---- library (saved albums, liked songs, playlists) ---------------------------------------------
 
-function createShelf(loader) {
-  const shelf = { state: 'idle', items: [], error: null };
-  let task = null;
-  return {
-    read() {
-      if (shelf.state === 'idle' && isSignedIn()) {
-        shelf.state = 'loading';
-        shelf.error = null;
-        task = loader().then((items) => {
-          shelf.items = items;
-          shelf.state = 'ready';
-          changed();
-        }, (e) => {
-          shelf.error = e?.message || String(e);
-          shelf.state = 'error';
-          changed();
-        });
-      }
-      return shelf;
-    },
-    clear() {
-      shelf.state = 'idle';
-      shelf.items = [];
-      shelf.error = null;
-      task = null;
-    },
-  };
-}
-
 async function paginate(firstPath, maxPages = 8) {
   const out = [];
   let next = firstPath;
   for (let i = 0; i < maxPages && next; i++) {
     const page = await api(next);
     if (!page) break;
-    const rows = page.items || [];
-    out.push(...rows);
+    out.push(...(page.items || []));
     next = page.next || null;
   }
   return out;
 }
 
-const albumsShelf = createShelf(async () => {
-  const rows = await paginate('/me/albums?limit=50', 8);
-  return rows.map((r) => toAlbumCard(r.album, r.added_at ? Date.parse(r.added_at) || 0 : 0)).filter(Boolean);
-});
-
-const songsShelf = createShelf(async () => {
-  const rows = await paginate('/me/tracks?limit=50', 10);
-  return rows.map((r) => {
-    const t = toTrack(r.track || r.item);
-    if (t && r.added_at) t.added = Date.parse(r.added_at) || 0;
-    return t;
-  }).filter(Boolean);
-});
-
-const playlistsShelf = createShelf(async () => {
-  const rows = await paginate('/me/playlists?limit=50', 4);
-  return rows.map(toPlaylistCard).filter(Boolean);
-});
-
-export function clearLibrary() {
-  albumsShelf.clear();
-  songsShelf.clear();
-  playlistsShelf.clear();
+/** Walks a paged list, handing each page's rows to `add` until it says stop (see library-shelf.js). */
+async function eachPage(firstPath, add) {
+  let next = firstPath;
+  while (next) {
+    const page = await api(next);
+    if (!page) break;
+    if (add(page.items || []) === false) break;
+    next = page.next || null;
+  }
 }
 
+const shelf = (kind, path, map) => libraryShelf('spotify', kind, {
+  signedIn: isSignedIn,
+  changed: () => changed(),
+  fetchAll: (add) => eachPage(path, (rows) => add(rows.map(map).filter(Boolean))),
+});
+
+const albumsShelf = shelf('albums', '/me/albums?limit=50', (r) => toAlbumCard(r.album, r.added_at ? Date.parse(r.added_at) || 0 : 0));
+const songsShelf = shelf('songs', '/me/tracks?limit=50', (r) => {
+  const t = toTrack(r.track || r.item);
+  if (t && r.added_at) t.added = Date.parse(r.added_at) || 0;
+  return t;
+});
+const playlistsShelf = shelf('playlists', '/me/playlists?limit=50', toPlaylistCard);
+
+export function clearLibrary({ forget = false } = {}) {
+  albumsShelf.clear({ forget });
+  songsShelf.clear({ forget });
+  playlistsShelf.clear({ forget });
+}
+
+/** Each returns { items, state } straight away: the copy saved last time, or filled in as pages arrive. */
 export const libraryAlbums = () => albumsShelf.read();
 export const librarySongs = () => songsShelf.read();
 export const libraryPlaylists = () => playlistsShelf.read();
+/** Asks Spotify for the whole library again. */
+export function refreshLibrary() {
+  albumsShelf.refresh();
+  songsShelf.refresh();
+  playlistsShelf.refresh();
+}
 
 // ---- syncing likes and playlists with Spotify ---------------------------------------------------
 
@@ -377,11 +361,12 @@ export async function setLiked(track, liked) {
       throw e;
     }
   }
-  const shelf = songsShelf.read();
-  const exists = shelf.items.some((t) => t.spotifyId === id || t.id === track.id);
-  if (liked && !exists) shelf.items = [track, ...shelf.items];
-  else if (!liked && exists) shelf.items = shelf.items.filter((t) => t.spotifyId !== id && t.id !== track.id);
-  changed();
+  songsShelf.edit((items) => {
+    const exists = items.some((t) => t.spotifyId === id || t.id === track.id);
+    if (liked && !exists) return [track, ...items];
+    if (!liked && exists) return items.filter((t) => t.spotifyId !== id && t.id !== track.id);
+    return items;
+  });
 }
 
 /** Adds one or more songs to a Spotify playlist (matching cross-platform songs by name). */
@@ -442,9 +427,7 @@ export async function createPlaylist(title, tracks = []) {
   if (card) {
     card.editable = true;
     if (tracks.length) await addToPlaylist(card.id, tracks).catch(() => {});
-    const shelf = playlistsShelf.read();
-    shelf.items = [card, ...shelf.items];
-    changed();
+    playlistsShelf.edit((items) => [card, ...items]);
   }
   return card;
 }
@@ -475,9 +458,7 @@ export async function removePlaylist(playlistId) {
       throw e;
     }
   }
-  const shelf = playlistsShelf.read();
-  shelf.items = shelf.items.filter((p) => p.id !== playlistId);
-  changed();
+  playlistsShelf.edit((items) => items.filter((p) => p.id !== playlistId));
 }
 
 // ---- catalog: search, album, playlist, artist, track --------------------------------------------

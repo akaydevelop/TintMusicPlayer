@@ -1,6 +1,8 @@
 // Music Together: listening along with friends on other PCs, at the same moment, each through the
 // services they have. One person hosts: whatever they play, everyone in the session hears. The
-// others (guests) can add songs to the host's queue, but the host alone steers playback.
+// others (guests) add songs to the host's queue. It is a Jam: by default the songs coming up take
+// turns between the people who added them, and everyone can play, pause and skip; the host can
+// turn either off.
 //
 // A song travels as a description: title, artist, length, its ISRC when known, and its id on the
 // service it came from. Each guest plays it the best way it can:
@@ -24,6 +26,7 @@ import { toast } from './ui.js';
 import { openRoom, newCode } from './relay.js';
 
 const NAME_KEY = 'tint.together.name';
+const JAM_KEY = 'tint.together.jam';
 const UPCOMING = 25;       // how many of the host's next songs are shared
 const BEAT_MS = 6000;      // how often the host says where it is, even when nothing changed
 const HELLO_MS = 20000;    // how often a guest says it is still there
@@ -35,6 +38,7 @@ const PING_MS = 30000;
 const DRIFT = 0.7;         // seconds out of step before a guest jumps to where the host is
 const SETTLE_MS = 4000;    // after a jump, how long before checking again
 const START_GRACE_MS = 10000; // a song still starting isn't nudged to play for this long
+const TRANSIT_GUESS_MS = 400; // how long a message takes through a relay, until pings have measured it
 
 // How far ahead of the host a start or a jump should aim, for the time each service takes to begin
 // sounding from there. First guesses (measured on a fast connection); each start or jump then
@@ -64,6 +68,7 @@ export const session = {
   via: null,
   detached: false,
   waiting: false,
+  jam: { turns: true, open: false }, // how the host runs it: songs take turns; guests can steer
 };
 
 const listeners = new Set();
@@ -166,6 +171,7 @@ function fromWire(w) {
     apple: valid('apple', w.apple),
     youtube: valid('youtube', w.youtube),
     spotify: valid('spotify', w.spotify),
+    by: w.by ? clip(w.by, 80) : undefined,
     art: typeof url === 'string' && url.startsWith('https://') ? { url: clip(url, 600), bg: clip(w.art.bg, 12), fg: clip(w.art.fg, 12) } : null,
   };
 }
@@ -173,7 +179,7 @@ function fromWire(w) {
 /** What the queue shows for one of the host's songs still to come (never played as it is). */
 const placeholder = (w) => ({
   id: 'together:' + w.key, source: 'together', title: w.title, artist: w.artist, album: w.album,
-  duration: w.duration, art: w.art, explicit: w.explicit,
+  duration: w.duration, art: w.art, explicit: w.explicit, by: w.by,
 });
 
 // The host's songs carry their ISRC when the service said it. Songs saved before Tint kept it (or
@@ -259,13 +265,13 @@ function reset() {
   learning = null;
   Object.assign(session, {
     role: null, code: null, relays: 0, people: [], hostName: '', hostQuiet: false,
-    now: null, upcoming: [], via: null, detached: false, waiting: false,
+    now: null, upcoming: [], via: null, detached: false, waiting: false, jam: { turns: true, open: false },
   });
   hostId = null;
   shared = null;
   turnShown = null;
   knownRev = null;
-  document.body.classList.remove('is-following');
+  document.body.classList.remove('is-following', 'jam-open');
 }
 
 const send = (message) => room?.send(message).catch(() => {});
@@ -275,13 +281,87 @@ const send = (message) => room?.send(message).catch(() => {});
 let turn = 0;          // counts the songs the host has started, so guests notice a new one (even the same song again)
 let rev = 0;           // counts full updates; beats carry it, so a guest that missed one knows to ask again
 const guests = new Map(); // id -> { name, services, seen }
-let suggested = new WeakSet(); // songs in the host's queue that guests added
+let addedBy = new WeakMap(); // songs in the host's queue that guests added -> who added them
+
+/** How the host last ran a Jam: both on, unless they turned one off. */
+function savedJam() {
+  try { return { turns: true, open: true, ...JSON.parse(localStorage.getItem(JAM_KEY) || '{}') }; } catch { return { turns: true, open: true }; }
+}
+
+/** The host changes how the Jam runs: `turns` (songs take turns between people) or `open` (everyone steers). */
+export function setJam(change) {
+  if (session.role !== 'host') return;
+  session.jam = { ...session.jam, ...change };
+  try { localStorage.setItem(JAM_KEY, JSON.stringify(session.jam)); } catch { /* only this time */ }
+  if (change.turns) arrange();
+  if ('turns' in change) toast(change.turns ? 'Up next takes turns between everyone.' : 'Up next plays in the order songs were added.');
+  if ('open' in change) toast(change.open ? 'Everyone can play, pause and skip.' : 'Only you play, pause and skip now.');
+  tell();
+  changed();
+}
+
+const ownerOf = (track) => addedBy.get(track) || 'host';
+
+/**
+ * Taking turns: the songs coming up alternate between the people who added them, each person's
+ * own songs keeping their order. Whoever's song is playing now waits until everyone else has had a turn.
+ */
+function arrange() {
+  if (session.role !== 'host' || !session.jam.turns) return;
+  const { queue, index } = player.state;
+  const ahead = queue.slice(index + 1);
+  const groups = new Map();
+  for (const track of ahead) {
+    const who = ownerOf(track);
+    if (!groups.has(who)) groups.set(who, []);
+    groups.get(who).push(track);
+  }
+  if (groups.size < 2) return;
+  const playing = player.current() ? ownerOf(player.current()) : null;
+  const order = [...groups.keys()].sort((a, b) => (a === playing) - (b === playing));
+  const out = [];
+  for (let i = 0; out.length < ahead.length; i++) for (const who of order) { const t = groups.get(who)[i]; if (t) out.push(t); }
+  if (out.every((t, i) => t === ahead[i])) return;
+  player.replaceUpcoming(out);
+}
+
+/** Who added a song in the queue, as { id, name, me? }, while in a Jam with others (null otherwise). */
+export function whoAdded(track) {
+  if (!track || !session.people.length) return null;
+  const id = session.role === 'host' ? ownerOf(track) : track.by;
+  if (!id) return null;
+  if ((id === 'host' && session.role === 'host') || id === room?.me) return { id, name: shownName(), me: true };
+  const person = session.people.find((p) => p.id === id);
+  return person ? { id, name: person.name } : null;
+}
+
+/** Everyone in the Jam, this PC included (the host first): [{ id, name, me?, host? }]. */
+export function everyone() {
+  if (session.role !== 'host' && session.role !== 'guest') return [];
+  const me = { id: session.role === 'host' ? 'host' : room?.me || 'me', name: shownName(), me: true, host: session.role === 'host' };
+  const others = session.people;
+  return session.role === 'host' ? [me, ...others] : [...others.filter((p) => p.host), me, ...others.filter((p) => !p.host)];
+}
+
+/** Whose songs come up next, in turn: [{ id, name, me? }], the first is next. */
+export function turnOrder() {
+  const list = session.role === 'host'
+    ? player.state.queue.slice(player.state.index + 1, player.state.index + 60)
+    : session.upcoming.map((w) => ({ by: w.by }));
+  const seen = new Set(), out = [];
+  for (const t of list) {
+    const person = whoAdded(t);
+    if (person && !seen.has(person.id)) { seen.add(person.id); out.push(person); }
+  }
+  return out;
+}
 
 /** Starts a session with this PC as the host. Resolves with the invite code. */
 export async function host() {
   if (session.role) leave();
   await open(newCode(), hostHears);
   session.role = 'host';
+  session.jam = savedJam();
   spotifyTag = await tagSpotify(session.code).catch(() => null);
   turn++;
   every(BEAT_MS, () => {
@@ -320,9 +400,10 @@ function tell({ beat = false } = {}) {
     at: Date.now(),
     host: shownName(),
     rev: beat ? rev : ++rev,
+    jam: session.jam,
   };
   if (!beat) {
-    message.upcoming = state.queue.slice(state.index + 1, state.index + 1 + UPCOMING).map(toWire);
+    message.upcoming = state.queue.slice(state.index + 1, state.index + 1 + UPCOMING).map((t) => ({ ...toWire(t), by: ownerOf(t) }));
     if (spotifyTag) message.spotify = spotifyTag;
     message.people = [
       { id: 'host', name: shownName(), services: servicesShown(), host: true },
@@ -348,6 +429,25 @@ async function hostHears(message, from) {
     send({ type: 'pong', to: from, id: clip(message.id, 20), t0: Number(message.t0) || 0, t1: Date.now() });
   } else if (message.type === 'bye') {
     if (guest) { guests.delete(from); toast(`${guest.name} left Music Together.`); listPeople(); tellSoon(); }
+  } else if (message.type === 'control' && guest) {
+    if (!session.jam.open) { send({ type: 'note', to: from, text: `${shownName()} is choosing the music right now. You can add songs.` }); return; }
+    const { action } = message;
+    const { state } = player;
+    let did = null;
+    if (action === 'pause' && (state.playing || state.loading)) { player.toggle(); did = 'paused'; }
+    else if (action === 'play' && !(state.playing || state.loading)) { player.toggle(); did = 'pressed play'; }
+    else if (action === 'next') { player.next(); did = 'skipped'; }
+    else if (action === 'prev') { player.prev(); did = 'went back'; }
+    else if (action === 'seek' && Number.isFinite(Number(message.at))) player.seek(Number(message.at));
+    else if (action === 'jump') {
+      const key = clip(message.key, 120);
+      const at = state.queue.findIndex((t, i) => i > state.index && clip(t.id, 120) === key);
+      if (at > 0) { did = `played "${clip(state.queue[at].title, 60)}"`; player.jumpTo(at); }
+    }
+    if (did) {
+      toast(`${guest.name} ${did}.`);
+      send({ type: 'note', not: from, text: `${guest.name} ${did}.` });
+    }
   } else if (message.type === 'suggest' && guest) {
     const songs = (Array.isArray(message.tracks) ? message.tracks : []).slice(0, 50).map(fromWire).filter(Boolean);
     const results = await Promise.all(songs.map(resolve));
@@ -355,13 +455,22 @@ async function hostHears(message, from) {
     if (session.role !== 'host') return;
     const missing = songs.length - tracks.length;
     if (tracks.length) {
-      tracks.forEach((t) => suggested.add(t));
-      if (message.mode === 'end') player.addToQueue(tracks);
+      tracks.forEach((t) => addedBy.set(t, from));
+      if (session.jam.turns) {
+        // Their songs go in line with their others ("Play next" ahead of them), then take turns.
+        const { queue, index } = player.state;
+        if (!queue.length) player.playList(tracks, 0);
+        else {
+          const ahead = queue.slice(index + 1);
+          player.replaceUpcoming(message.mode === 'end' ? [...ahead, ...tracks] : [...tracks, ...ahead]);
+          arrange();
+        }
+      } else if (message.mode === 'end') player.addToQueue(tracks);
       else {
         // "Play next" from several people lines up in the order they asked, after the current song.
         const { queue, index } = player.state;
         let at = index + 1;
-        while (at < queue.length && suggested.has(queue[at])) at++;
+        while (at < queue.length && addedBy.has(queue[at])) at++;
         if (!queue.length) player.playList(tracks, 0);
         else {
           queue.splice(at, 0, ...tracks);
@@ -436,8 +545,20 @@ function guestHears(message, from) {
       toast(`Listening with ${clip(message.host, 40) || 'a friend'}.`);
       for (let i = 0; i < 3; i++) setTimeout(ping, i * 900);
     }
+    // Older than what has been heard already (a relay handing over what it kept, or a late copy):
+    // by the host's own clock, so PCs whose clocks disagree still put them in order.
+    const at = Number(message.at) || 0;
+    if (shared && at && at < shared.at) return;
+    // Until a ping has measured the clocks, the state itself gives a fair first guess at how far the
+    // host's clock is from this one (it has just been sent). Without it, a host whose clock is ahead
+    // looked a minute behind, and the guest kept jumping back to the start.
+    if (!samples.length && at) offset = at + TRANSIT_GUESS_MS - Date.now();
     lastHeard = Date.now();
     session.hostQuiet = false;
+    if (message.jam && typeof message.jam === 'object') {
+      session.jam = { turns: !!message.jam.turns, open: !!message.jam.open };
+      document.body.classList.toggle('jam-open', session.jam.open);
+    }
     session.hostName = clip(message.host, 40) || 'A friend';
     shared = {
       turn: Number(message.turn) || 0,
@@ -484,7 +605,8 @@ function guestHears(message, from) {
     samples = [...samples, { rtt: t3 - t0, offset: t1 - (t0 + (t3 - t0) / 2) }].slice(-6);
     offset = samples.reduce((best, s) => (s.rtt < best.rtt ? s : best)).offset;
   } else if (message.type === 'note') {
-    toast(clip(message.text, 200), { ms: 6000 });
+    if (message.not && message.not === room?.me) return; // about what this PC did itself
+    toast(clip(message.text, 200), { ms: message.not ? 3200 : 6000 });
   } else if (message.type === 'end') {
     toast(`${session.hostName || 'The host'} ended Music Together.`);
     leave({ quiet: true });
@@ -590,11 +712,21 @@ function keepInStep() {
   }
 }
 
+let lastControl = 0;
+function control(message) {
+  // A burst of presses (a held key) goes as one.
+  if (message.action !== 'seek' && Date.now() - lastControl < 300) return;
+  lastControl = Date.now();
+  send({ type: 'control', ...message });
+}
+
 let toldNotHost = 0;
 function notHost() {
   if (Date.now() - toldNotHost < 6000) return;
   toldNotHost = Date.now();
-  toast(`${session.hostName || 'The host'} is choosing the music. You can add songs to the queue.`);
+  toast(session.jam.open
+    ? `${session.hostName || 'The host'} looks after the queue. You can add songs, play, pause and skip.`
+    : `${session.hostName || 'The host'} is choosing the music. You can add songs to the queue.`);
 }
 
 function suggest(tracks, mode) {
@@ -619,6 +751,11 @@ function guard(action, ...details) {
       changed();
       return true;
     case 'toggle':
+      if (session.jam.open && !session.detached) {
+        // In a Jam everyone steers: the host's player does it, and everyone follows.
+        control({ action: shared && (shared.playing || shared.loading) ? 'pause' : 'play' });
+        return true;
+      }
       if (player.state.playing || player.state.loading) {
         session.detached = true;
         quietly(() => player.toggle());
@@ -640,7 +777,20 @@ function guard(action, ...details) {
     case 'addToQueue':
       suggest(details[0] || [], 'end');
       return true;
-    default: // next, prev, seek, jump, remove, clear, shuffle, repeat
+    case 'next':
+    case 'prev':
+      if (!session.jam.open) { notHost(); return true; }
+      control({ action });
+      return true;
+    case 'seek':
+      if (!session.jam.open) { notHost(); return true; }
+      control({ action, at: Math.max(0, Number(details[0]) || 0) });
+      return true;
+    case 'jump':
+      if (!session.jam.open) { notHost(); return true; }
+      if (details[0]?.source === 'together') control({ action, key: details[0].id.slice('together:'.length) });
+      return true;
+    default: // remove, clear, shuffle, repeat
       notHost();
       return true;
   }
@@ -659,7 +809,7 @@ export function leave({ quiet = false } = {}) {
   room = null;
   setTimeout(() => closing?.close(), 800);
   guests.clear();
-  suggested = new WeakSet();
+  addedBy = new WeakMap();
   const wasFollowing = !!hostId;
   reset();
   if (wasFollowing && before) {
@@ -680,6 +830,7 @@ export function initTogether() {
     if (session.role === 'host') {
       if (kind === 'track') {
         turn++;
+        arrange();
         // Told once the ISRC is known (it takes a moment to ask), or after a second and a half regardless.
         const { state } = player;
         const ahead = [player.current(), ...state.queue.slice(state.index + 1, state.index + 3)];

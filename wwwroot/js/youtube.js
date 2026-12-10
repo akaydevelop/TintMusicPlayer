@@ -8,6 +8,7 @@ import { prefs } from './prefs.js';
 import { bestMatch, sameName } from './match.js';
 import { shareLink, toast } from './ui.js';
 import { englishTitle } from './apple.js';
+import { libraryShelf } from './library-shelf.js';
 
 /** The address that opens a song on YouTube Music, for sharing it. Null for a song that isn't playing from there. */
 export const songLink = (track) => track?.youtubeId ? `https://music.youtube.com/watch?v=${encodeURIComponent(track.youtubeId)}` : null;
@@ -81,13 +82,14 @@ export async function install() {
 export async function signIn() {
   const res = await post('/api/youtube/signin');
   // The site's page still holds the old sign-in until it is loaded afresh.
-  if (res.ok) reloadPage = true;
+  if (res.ok) { reloadPage = true; clearLibrary({ forget: true }); }
   await init();
   return !!res.ok;
 }
 
 export async function signOut() {
   await post('/api/youtube/signout');
+  clearLibrary({ forget: true });
   await init();
 }
 
@@ -275,7 +277,7 @@ async function eachPage(answer, kinds, onPage, { max = 80 } = {}) {
     const list = listIn(answer, kinds);
     if (!list) break;
     found = true;
-    onPage(list);
+    if (onPage(list) === false) break;
     const more = moreOf(list);
     if (!more) break;
     answer = await call('browse', more.body || {}, more.next);
@@ -285,51 +287,41 @@ async function eachPage(answer, kinds, onPage, { max = 80 } = {}) {
 
 // ---- the signed-in library ----------------------------------------------------------------------
 
-const lib = {
-  albums: { items: [], state: 'idle' },
-  songs: { items: [], state: 'idle' },
-  playlists: { items: [], state: 'idle' },
-};
-let libraryOf = 0; // goes up when the sign-in changes, so pages of the old library are dropped
+const shelf = (kind, browseId, kinds, read) => libraryShelf('youtube', kind, {
+  signedIn: isSignedIn,
+  changed: () => changed(),
+  fetchAll: async (add) => {
+    const answer = await call('browse', { browseId });
+    // Library pages are walked until LIBRARY_MAX items, like the other services.
+    await eachPage(answer, kinds, (list) => add(read(list)), { max: 1000 });
+  },
+});
 
-function clearLibrary() {
-  libraryOf++;
-  for (const part of Object.values(lib)) {
-    part.items = [];
-    part.state = 'idle';
-    part.error = null;
-  }
-}
-
-function loadPart(name, browseId, kinds, read) {
-  const part = lib[name];
-  if (part.state !== 'idle' || !isSignedIn()) return part;
-  part.state = 'loading';
-  const mine = libraryOf;
-  call('browse', { browseId })
-    .then((answer) => eachPage(answer, kinds, (list) => {
-      if (mine !== libraryOf) return;
-      part.items = part.items.concat(read(list));
-      changed();
-    }))
-    .then(
-      () => { if (mine === libraryOf) { part.state = 'done'; changed(); } },
-      (e) => { if (mine === libraryOf) { part.state = 'error'; part.error = e?.message || String(e); changed(); } },
-    );
-  return part;
+function clearLibrary({ forget = false } = {}) {
+  for (const s of Object.values(shelves)) s.clear({ forget });
 }
 
 const cardsIn = (list, kind) => [...findAll(list, 'musicTwoRowItemRenderer'), ...rowsOf(list)]
   .map(toCard).filter((item) => item?.href.includes(kind));
 
-/** Each returns { items, state } straight away and fills in as pages arrive (see onChange). */
-export const libraryAlbums = () => loadPart('albums', 'FEmusic_liked_albums', CARD_LISTS, (list) => cardsIn(list, '#/album/'));
-export const librarySongs = () => loadPart('songs', 'FEmusic_liked_videos', SONG_LISTS, (list) => rowsOf(list).map((row) => toSong(row)).filter(Boolean));
-export const libraryPlaylists = () => loadPart('playlists', 'FEmusic_liked_playlists', CARD_LISTS, (list) => cardsIn(list, '#/playlist/')
+const shelves = {
+  albums: shelf('albums', 'FEmusic_liked_albums', CARD_LISTS, (list) => cardsIn(list, '#/album/')),
+  songs: shelf('songs', 'FEmusic_liked_videos', SONG_LISTS, (list) => rowsOf(list).map((row) => toSong(row)).filter(Boolean)),
+  playlists: shelf('playlists', 'FEmusic_liked_playlists', CARD_LISTS, (list) => cardsIn(list, '#/playlist/')
   // "Episodes for Later" is YouTube's queue of podcast episodes, which isn't music.
   .filter((item) => item.id !== 'VLSE')
   // The owner of your own playlists is you, so say where the playlist lives instead.
-  .map((item) => ({ ...item, artist: 'YouTube Music' })));
+  .map((item) => ({ ...item, artist: 'YouTube Music' }))),
+};
+
+/** Each returns { items, state } straight away: the copy saved last time, or filled in as pages arrive. */
+export const libraryAlbums = () => shelves.albums.read();
+export const librarySongs = () => shelves.songs.read();
+export const libraryPlaylists = () => shelves.playlists.read();
+/** Asks YouTube Music for the whole library again. */
+export function refreshLibrary() {
+  for (const s of Object.values(shelves)) s.refresh();
+}
 
 // ---- search -------------------------------------------------------------------------------------
 
@@ -507,11 +499,12 @@ export async function setLiked(track, liked) {
   const videoId = track?.youtubeId;
   if (!videoId) throw new Error("This song doesn't have a YouTube Music ID.");
   await call(liked ? 'like/like' : 'like/removelike', { target: { videoId } });
-  const list = lib.songs.items;
-  const exists = list.some((t) => t.youtubeId === videoId);
-  if (liked && !exists) lib.songs.items = [track, ...list];
-  else if (!liked && exists) lib.songs.items = list.filter((t) => t.youtubeId !== videoId);
-  changed();
+  shelves.songs.edit((list) => {
+    const exists = list.some((t) => t.youtubeId === videoId);
+    if (liked && !exists) return [track, ...list];
+    if (!liked && exists) return list.filter((t) => t.youtubeId !== videoId);
+    return list;
+  });
 }
 
 /** Adds one or more songs to a YouTube Music playlist (matching cross-platform songs by name). */
@@ -562,8 +555,7 @@ export async function removePlaylist(playlistId) {
   } catch {
     await call('like/removelike', { target: { playlistId: cleanId } });
   }
-  lib.playlists.items = lib.playlists.items.filter((p) => p.id !== playlistId && p.id.replace(/^VL/, '') !== cleanId);
-  changed();
+  shelves.playlists.edit((items) => items.filter((p) => p.id !== playlistId && p.id.replace(/^VL/, '') !== cleanId));
 }
 
 /** Creates a new private YouTube Music playlist, optionally seeded with songs. */
@@ -595,7 +587,6 @@ export async function createPlaylist(title, tracks = []) {
     art: tracks[0]?.art || null,
     href: `#/playlist/y/${encodeURIComponent('VL' + id)}`,
   };
-  lib.playlists.items = [card, ...lib.playlists.items];
-  changed();
+  shelves.playlists.edit((items) => [card, ...items]);
   return card;
 }

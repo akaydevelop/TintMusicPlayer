@@ -10,9 +10,12 @@
 
 import { schnorr, utils } from '../vendor/noble-secp256k1.js';
 
-const RELAYS = ['wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.snort.social', 'wss://relay.damus.io', 'wss://offchain.pub'];
+// Checked 2026-12-10: each passes Tint's messages on in 150-300 ms. (offchain.pub was dropped: it
+// now takes messages only from people in its "web of trust".)
+const RELAYS = ['wss://nos.lol', 'wss://relay.primal.net', 'wss://relay.snort.social', 'wss://nostr.mom', 'wss://relay.nostr.net', 'wss://relay.damus.io'];
 const KIND = 21863; // any kind from 20000 to 29999 is ephemeral: passed on, never stored
 const RETRY_MS = [2000, 5000, 10000, 30000];
+const LOOK_BACK_S = 15 * 60; // how far back a subscription asks for: more than PC clocks are apart
 
 // ---- the invite code ----------------------------------------------------------------------------
 
@@ -118,8 +121,11 @@ export async function openRoom(code, { onMessage, onStatus = () => {}, relays = 
     socket.onopen = () => {
       attempt = 0;
       sockets.set(url, socket);
-      // A little way back, so a message sent while the subscription was on its way isn't missed.
-      socket.send(JSON.stringify(['REQ', sub, { kinds: [KIND], '#t': [topic], since: Math.floor(Date.now() / 1000) - 10 }]));
+      // Messages are stamped by the sender's clock, and the PCs' clocks can be minutes apart. Asking
+      // only for the last few seconds by this PC's clock dropped everything from a PC running behind
+      // (a guest saw nothing at all). So the window is wide; the room ignores what it has already had
+      // (by event id, across reconnects) and anything older than what it has heard since.
+      socket.send(JSON.stringify(['REQ', sub, { kinds: [KIND], '#t': [topic], since: Math.floor(Date.now() / 1000) - LOOK_BACK_S }]));
       for (const event of waiting) socket.send(JSON.stringify(['EVENT', event]));
       if (sockets.size === 1) waiting.length = 0;
       report();

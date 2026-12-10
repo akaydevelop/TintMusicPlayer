@@ -36,6 +36,12 @@ export function used(href) {
   if (href) post(`/api/cache/touch?key=${key(href)}`).catch(() => {});
 }
 
+/** Drops one page's copy (a library after signing out). */
+export function forget(href) {
+  memory.delete(href);
+  post(`/api/cache/forget?key=${key(href)}`).catch(() => {});
+}
+
 export const size = () => get('/api/cache/size');
 
 export async function clear() {

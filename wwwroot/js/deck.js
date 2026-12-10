@@ -6,7 +6,8 @@ import * as likes from './likes.js';
 import { englishTitle } from './apple.js';
 import { prefs, onChange as onPrefs } from './prefs.js';
 import { post } from './api.js';
-import { $, h, icon, fmtTime, artSrc, cover, toast, replay, showMenu, copyText } from './ui.js';
+import { $, h, icon, iconPair, fmtTime, artSrc, cover, toast, replay, showMenu, copyText, face, faces } from './ui.js';
+import * as together from './together.js';
 import * as closer from './closer.js';
 import { linkFor, share } from './youtube.js';
 import { artistHref } from './artist.js';
@@ -38,17 +39,22 @@ let queueHead = null;    // the song that was first in line when the queue was l
 let volumeShown = null;  // where the volume slider is drawn, on its way to the real level
 let volumeFrame = 0;
 let volumeByHand = false;
+let jamFaces = null;     // ids of the faces on the Jam pill last time, so a newcomer grows in
+let jamPeople = '';      // who was in the Jam when the queue was last drawn
 
 export function initDeck({ onAddToPlaylist = null } = {}) {
   for (const id of ['deck-art', 'deck-title', 'deck-title-english', 'deck-source', 'deck-artist', 'seek', 't-now', 't-format', 't-left', 'b-shuffle', 'b-prev', 'b-play',
-    'b-next', 'b-repeat', 'b-mute', 'vol', 'b-expand', 'b-clear', 'queue', 'queue-empty', 'b-like', 'b-share', 'b-lyrics']) els[id] = $(id);
+    'b-next', 'b-repeat', 'b-mute', 'vol', 'b-expand', 'b-clear', 'queue', 'queue-empty', 'b-like', 'b-share', 'b-lyrics', 'b-jam']) els[id] = $(id);
+  els['b-jam'].addEventListener('click', () => { location.hash = '#/together'; });
+  together.onChange(drawJam);
+  window.addEventListener('hashchange', drawJam);
 
   els['b-prev'].innerHTML = icon('prev');
   els['b-next'].innerHTML = icon('next');
-  els['b-shuffle'].innerHTML = icon('shuffle');
+  els['b-shuffle'].innerHTML = iconPair('shuffle');
   els['b-expand'].innerHTML = icon('expand');
   els['b-share'].innerHTML = icon('share');
-  els['b-lyrics'].innerHTML = icon('lyrics');
+  els['b-lyrics'].innerHTML = iconPair('lyrics');
   els['b-like'].addEventListener('click', async () => {
     const track = player.current();
     if (!track) return;
@@ -327,7 +333,7 @@ function drawTime(time) {
 function drawModes() {
   const { shuffle, repeat } = player.state;
   els['b-shuffle'].setAttribute('aria-pressed', String(shuffle));
-  els['b-repeat'].innerHTML = icon(repeat === 'one' ? 'repeatOne' : 'repeat');
+  els['b-repeat'].innerHTML = iconPair(repeat === 'one' ? 'repeatOne' : 'repeat');
   els['b-repeat'].setAttribute('aria-pressed', String(repeat !== 'off'));
   const label = repeat === 'one' ? 'Repeating this song' : repeat === 'all' ? 'Repeating the queue' : 'Repeat';
   els['b-repeat'].title = label;
@@ -363,7 +369,30 @@ function glideVolume(to) {
   volumeFrame = requestAnimationFrame(step);
 }
 
+/** In a Jam: whose song this is, as a small face at the end of its row. */
+function whoFace(track) {
+  const who = together.whoAdded(track);
+  return who && face(who, 'q-who');
+}
+
+/** The Jam pill above Up next: who is in, and the way to the Jam page (hidden on that page). */
+function drawJam() {
+  const people = together.everyone();
+  const here = location.hash.startsWith('#/together');
+  const show = people.length > 0 && !here;
+  if (!show) { els['b-jam'].hidden = true; jamFaces = null; }
+  else {
+    els['b-jam'].replaceChildren(faces(people, els['b-jam'].hidden ? null : jamFaces), h('span', {}, 'Jam'));
+    els['b-jam'].hidden = false;
+    jamFaces = new Set(people.map((p) => p.id));
+  }
+  // Whose song is whose shows in the queue only with others around.
+  const who = together.session.people.map((p) => p.id + p.name).join('\n');
+  if (who !== jamPeople) { jamPeople = who; drawQueue(); }
+}
+
 function drawQueue() {
+  const jamming = together.session.people.length > 0;
   const { queue, index } = player.state;
   const upcoming = queue.slice(index + 1, index + 1 + QUEUE_ROWS);
   const rows = upcoming.map((track, offset) => {
@@ -373,7 +402,8 @@ function drawQueue() {
         cover(track.art, 36),
         h('span', { class: 'q-text' },
           h('span', { class: 'q-title' }, track.title),
-          h('span', { class: 'q-artist' }, track.artist))),
+          h('span', { class: 'q-artist' }, track.artist)),
+        jamming && whoFace(track)),
       h('button', { class: 'icon-btn small q-remove', icon: 'close', 'aria-label': `Remove ${track.title} from the queue`, title: 'Remove', onclick: () => player.removeAt(at) }));
   });
   const more = queue.length - (index + 1) - upcoming.length;
