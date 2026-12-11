@@ -395,16 +395,20 @@ const HIGH_KBPS = 200;
 let reloadPage = false;
 let reloadedPage = false;
 
-/** The site's own player is used when Tint is signed in to Google (signed out, the site plays adverts). */
-const usesPage = (track) => prefs.youtubePlayer !== 'ytdlp' && youtube.isSignedIn() && !youtube.isExpired() && !!window.chrome?.webview && !notOnPage.has(track);
+/**
+ * The site's own player is used when Tint is signed in to Google with Premium. Signed out or
+ * without Premium the site plays adverts, so yt-dlp (when there is one) plays the song instead.
+ */
+const usesPage = (track) => prefs.youtubePlayer !== 'ytdlp' && youtube.isSignedIn() && !youtube.isExpired() && !!window.chrome?.webview
+  && !notOnPage.has(track) && !(youtube.getsAdverts() && youtube.getStatus()?.tool);
 
 let signedOutTold = false;
 
-/** YouTube is treating Tint as signed out: say so once, and look again so the next songs avoid the site's player. */
+/** The site's player played an advert (signed out, or no Premium): say so once, and look again at the sign-in. */
 function signedOut() {
   if (!signedOutTold) {
     signedOutTold = true;
-    toast('YouTube has signed Tint out, so its player started an advert. The song is coming another way; sign in to Google again in Settings to get Premium back.', { ms: 9000 });
+    toast("YouTube's player started an advert, so songs come through yt-dlp from now on, without adverts. With Premium, signing in to Google again in Settings brings the player back.", { ms: 9000 });
   }
   youtube.init();
 }
@@ -438,7 +442,7 @@ window.chrome?.webview?.addEventListener('message', ({ data }) => {
   if (!data || typeof data !== 'object' || engine !== 'page' || track?.source !== 'youtube' || data.id !== track.youtubeId) return;
   if (data.is === 'ended') return finished();
   if (data.is === 'error') return leavePage(session, track);
-  if (data.is === 'advert') { signedOut(); return leavePage(session, track); }
+  if (data.is === 'advert') { youtube.sawAdvert(); signedOut(); return leavePage(session, track); }
   if (data.is !== 'state') return;
 
   if (data.state === 'playing' && pagePlayed !== session) {

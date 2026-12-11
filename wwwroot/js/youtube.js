@@ -43,7 +43,8 @@ export async function share(track) {
   await shareLink(link);
 }
 
-let status = null; // what the host found: { tool, version, runtime, deno, signedIn, tokens }
+let status = null; // what the host found: { tool, version, runtime, deno, signedIn, expired, premium, tokens }
+let advertSeen = false; // the site's player started an advert this session
 const listeners = new Set();
 
 export const getStatus = () => status;
@@ -61,9 +62,16 @@ export async function init() {
     status = null;
   }
   // A different sign-in, or none, means a different library.
-  if (was !== !!status?.signedIn) clearLibrary();
+  if (was !== !!status?.signedIn) { clearLibrary(); advertSeen = false; }
   changed();
 }
+
+/**
+ * The site's player would play adverts here: the account has no Premium, or the player has
+ * started one this session anyway. Songs then go through yt-dlp, which plays none.
+ */
+export const getsAdverts = () => advertSeen || status?.premium === false;
+export function sawAdvert() { advertSeen = true; }
 
 /** Google has ended the kept sign-in: the site's player would play as signed out, adverts and all. */
 export const isExpired = () => !!status?.expired;
@@ -126,7 +134,7 @@ export function forgetPage() {
 
 /** Opens the page ahead of the first song, when a page of YouTube music is being looked at. */
 export function warm() {
-  if (isSignedIn() && prefs.youtubePlayer !== 'ytdlp') openPage();
+  if (isSignedIn() && prefs.youtubePlayer !== 'ytdlp' && !(getsAdverts() && status?.tool)) openPage();
 }
 
 /** Where a song's audio is right now: { url, codec, kbps }. The address stops working after a few hours. */

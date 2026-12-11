@@ -88,6 +88,8 @@ sealed partial class YouTube : IDisposable
             // Google can end the sign-in while the cookie file stays behind. Signed out, the site's
             // player plays adverts and standard audio, so Tint has to know.
             expired = SignedIn && await SessionAlive() == false,
+            // Without Premium the site's player plays adverts, so songs go through yt-dlp instead.
+            premium = SignedIn ? _premium : null,
             tokens = _tokens.Installed,
         };
     }
@@ -127,6 +129,7 @@ sealed partial class YouTube : IDisposable
     }
 
     bool? _alive;
+    bool? _premium;
     DateTime _aliveAt;
 
     /// <summary>
@@ -148,6 +151,8 @@ sealed partial class YouTube : IDisposable
             var said = System.Text.RegularExpressions.Regex.Match(text, "\"key\":\\s*\"logged_in\",\\s*\"value\":\\s*\"(\\d)\"");
             if (!said.Success) return null;
             _alive = said.Groups[1].Value == "1";
+            // Without Premium the menu offers it ("Get Music Premium", a link to its page, SPunlimited).
+            _premium = _alive == true ? !text.Contains("SPunlimited", StringComparison.Ordinal) && !text.Contains("music_premium", StringComparison.Ordinal) : null;
             _aliveAt = DateTime.UtcNow;
             return _alive;
         }
@@ -198,11 +203,67 @@ sealed partial class YouTube : IDisposable
             (!known.IsCompleted || (known.IsCompletedSuccessfully && known.Result.Expires > DateTimeOffset.UtcNow.AddMinutes(10))))
             return known;
 
-        var task = Task.Run(() => Fetch(id));
+        var task = Task.Run(() => FetchUpToDate(id));
         _streams[id] = task;
         // A failure isn't worth remembering: the next try may well work.
         task.ContinueWith(_ => _streams.TryRemove(new KeyValuePair<string, Task<YouTubeStream>>(id, task)), TaskContinuationOptions.NotOnRanToCompletion);
         return task;
+    }
+
+    /// <summary>
+    /// YouTube changes its player every few weeks, and a yt-dlp from before the change gets no audio
+    /// at all. So when a song fails, Tint's own copy is compared with the latest release (at most
+    /// every few hours), replaced if it is older, and the song asked for again.
+    /// </summary>
+    async Task<YouTubeStream> FetchUpToDate(string id)
+    {
+        var began = DateTime.UtcNow;
+        try
+        {
+            return await Fetch(id);
+        }
+        catch (InvalidOperationException) when (Tool() == OwnTool)
+        {
+            if (!await Updated(began)) throw;
+            return await Fetch(id);
+        }
+    }
+
+    readonly SemaphoreSlim _updateGate = new(1);
+    DateTime _updateChecked = DateTime.MinValue;
+    DateTime _updatedAt = DateTime.MinValue;
+
+    /// <summary>Whether Tint's yt-dlp is newer than it was at `since`, updating it now if a newer one is out.</summary>
+    async Task<bool> Updated(DateTime since)
+    {
+        await _updateGate.WaitAsync();
+        try
+        {
+            // Songs that failed together: the first one updates, the rest just try again.
+            if (_updatedAt > since) return true;
+            if (DateTime.UtcNow - _updateChecked < TimeSpan.FromHours(3)) return false;
+            _updateChecked = DateTime.UtcNow;
+            var sums = await Http.GetStringAsync(Releases + "SHA2-256SUMS");
+            var latest = sums.Split('\n').Select(line => line.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                .FirstOrDefault(parts => parts.Length == 2 && parts[1].Trim().TrimStart('*') == ReleaseFile)?[0];
+            string mine;
+            await using (var file = File.OpenRead(OwnTool)) mine = Convert.ToHexString(await SHA256.HashDataAsync(file));
+            if (latest == null || mine.Equals(latest, StringComparison.OrdinalIgnoreCase)) return false;
+            // Not while a song is being fetched with the old one (Windows won't replace a running program).
+            await _cookieGate.WaitAsync();
+            try { await Install(); }
+            finally { _cookieGate.Release(); }
+            _updatedAt = DateTime.UtcNow;
+            return true;
+        }
+        catch
+        {
+            return false; // offline, or GitHub didn't answer: the song's own error stands
+        }
+        finally
+        {
+            _updateGate.Release();
+        }
     }
 
     async Task<YouTubeStream> Fetch(string id)

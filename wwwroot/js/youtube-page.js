@@ -55,6 +55,7 @@
   let fadeIn = 0;       // how long the song asked for fades in over, once it is playing
   let queued = null;    // starts the song asked for, once the last has faded out
   let adTold = false;   // an advert has been reported for the song asked for
+  let fadingOutUntil = 0; // a stopped song is still fading out under the next one until then
 
   // Equal power, the same as Tint's own fades, so a crossfade from here matches one from there.
   const loudness = () => (level === null ? null : Math.round(level * Math.sin(gain * Math.PI / 2)));
@@ -111,7 +112,15 @@
 
   function watch() {
     const p = player();
-    if (!p || !wanted) return;
+    if (!p) return;
+    if (!wanted) {
+      // Tint has the song playing another way (after an advert, say), so the site mustn't carry on
+      // with it by itself once the advert is over: that would be the song twice.
+      // The media element, not the player's state, which still says paused as it starts.
+      const media = document.querySelector('video');
+      if (media && !media.paused && Date.now() >= fadingOutUntil) p.pauseVideo();
+      return;
+    }
     // A Premium account never gets adverts, so one means YouTube has this page signed out.
     // It is kept silent, and Tint takes the song elsewhere and says why.
     if (p.classList?.contains('ad-showing')) {
@@ -224,6 +233,7 @@
       p.setVolume(loudness());
       if (level > 0) p.unMute(); else p.mute();
     } else if (ask.do === 'stop') {
+      fadingOutUntil = Date.now() + (Number(ask.fade) || 0);
       // Another engine has the next song; this one fades out under it, or stops at once.
       wanted = null;
       fadeIn = 0;

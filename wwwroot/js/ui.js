@@ -468,10 +468,12 @@ export class VirtualGrid {
       this.frame = requestAnimationFrame(() => { this.frame = 0; this.update(); });
     };
     scroller.addEventListener('scroll', this.onScroll, { passive: true });
+    // Drawn while its page was still hidden, the cards measure nothing: measure again once they show.
     this.sizes = new ResizeObserver(() => {
-      if (this.el.clientWidth !== this.width) this.update(true);
+      if (this.el.clientWidth !== this.width || (!this.rowHeight && this.inner.offsetHeight)) this.update(true);
     });
     this.sizes.observe(this.el);
+    this.sizes.observe(this.inner);
     requestAnimationFrame(() => this.update());
   }
 
@@ -504,7 +506,8 @@ export class VirtualGrid {
       this.update(true);
       return;
     }
-    this.inner.style.gridAutoRows = `${this.rowHeight}px`;
+    // Until a card has been measured, rows are as tall as CSS makes them (0px would stack them).
+    this.inner.style.gridAutoRows = this.rowHeight ? `${this.rowHeight}px` : '';
     this.inner.style.transform = `translateY(${from * pitch}px)`;
     this.el.style.height = `${Math.max(0, rows * pitch - rowGap)}px`;
   }
