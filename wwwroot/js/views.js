@@ -3,6 +3,7 @@
 // Music library arrived, a different song started).
 
 import { h, fill, cover, fmtTime, fmtLength, plural, showMenu, showPopover, closeMenu, toast, replay, copyText, VirtualList, VirtualGrid } from './ui.js';
+import { openAbout } from './closer.js';
 import * as player from './player.js';
 import * as apple from './apple.js';
 import * as youtube from './youtube.js';
@@ -2140,10 +2141,10 @@ function artistView(kind) {
       const nodes = [
         artistHead(artist, top.length ? artist.songs : mine.songs),
         top.length ? section('Top songs', songList(top)) : null,
-        mine.albums.length ? section('On this PC', grid(mine.albums)) : null,
+        mine.albums.length ? shelf('On this PC', mine.albums) : null,
         !top.length && mine.songs.length ? section(mine.albums.length ? 'Songs on this PC' : 'On this PC', songList(mine.songs)) : null,
         ...artist.sections.filter(([, items]) => items.length)
-          .map(([title, items]) => (title === 'Albums' ? section(title, grid(items)) : shelf(title, items))),
+          .map(([title, items]) => shelf(title, items)),
         artist.similar.length ? shelf('Similar artists', artist.similar) : null,
       ].filter(Boolean);
       if (nodes.length === 1) nodes.push(emptyState('Nothing by this artist yet', kind === 'l'
@@ -2160,11 +2161,9 @@ function artistHead(artist, tracks) {
   const playable = tracks.filter((t) => t.playable !== false);
   const facts = [artist.genres.slice(0, 2).join(', '), artist.audience,
     artist.subscribers && `${artist.subscribers} subscribers`].filter(Boolean).join(' · ');
-  // The "About" text is cut to three lines until it is clicked.
-  const about = artist.about && h('p', {
-    class: 'detail-desc artist-about', title: 'Show all',
-    onclick: (e) => { e.currentTarget.classList.toggle('is-open'); e.currentTarget.title = ''; },
-  }, artist.about);
+  // The first lines of "About"; the whole of it opens over the artist's photo (closer.js).
+  const about = artist.about && h('p', { class: 'detail-desc artist-about', title: 'Read more', onclick: () => openAbout(artist) }, artist.about);
+  const more = artist.about && h('button', { class: 'artist-more', onclick: () => openAbout(artist) }, `More about ${artist.name}`);
   return h('header', { class: 'detail-head artist-head' },
     h('div', { class: 'detail-art' }, cover(artist.art, 240, { lazy: false })),
     h('div', { class: 'detail-text' },
@@ -2172,7 +2171,7 @@ function artistHead(artist, tracks) {
       h('h1', { class: artist.name.length > 38 ? 'is-long' : '' }, artist.name),
       facts && h('p', { class: 'quiet' }, facts),
       about,
-      artist.aboutFrom && h('p', { class: 'quiet artist-credit' }, artist.aboutFrom),
+      more,
       h('div', { class: 'detail-actions' },
         h('button', { class: 'btn primary', disabled: !playable.length, onclick: () => player.playList(tracks, 0, { shuffle: false }) },
           h('span', { class: 'btn-icon', icon: 'play' }), 'Play'),
@@ -2278,7 +2277,7 @@ function searchView({ scroller, params }) {
     ].filter((song) => song?.id).map((song) => song.id));
 
     if (mine.songs.length) nodes.push(songList('Songs on this PC', mine.songs));
-    if (mine.albums.length) nodes.push(h('section', { class: 'shelf' }, h('h2', {}, 'Albums on this PC'), grid(mine.albums)));
+    if (mine.albums.length) nodes.push(shelf('Albums on this PC', mine.albums));
 
     if (spot === 'loading') nodes.push(loading('Searching Spotify…'));
     else if (spot instanceof Error) nodes.push(h('p', { class: 'quiet' }, `Spotify didn't answer: ${spot.message}`));
