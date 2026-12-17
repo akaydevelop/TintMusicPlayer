@@ -48,6 +48,7 @@
   let askedAt = 0;      // when the site was last asked to start it
   let asked = 0;        // and how many times
   let level = null;     // how loud Tint wants it, 0 to 100
+  let initialPosition = null;
   let holding = false;  // Tint asked for a pause
   let watching = 0;
   let gain = 1;         // where a fade has the volume, 0 to 1, as a share of Tint's level
@@ -143,6 +144,11 @@
       return;
     }
     seen = true;
+    if (initialPosition !== null && (state === 1 || state === 2 || state === 5)) {
+      if (initialPosition > 0.5) p.seekTo(initialPosition, true);
+      initialPosition = null;
+    }
+    if (holding && state === 1 && gain === 0) p.pauseVideo();
     if (finished) return;
     // The site keeps a volume of its own and puts it back with each song. Tint's is the one that counts.
     const loud = loudness();
@@ -193,13 +199,15 @@
         fadeIn = ms;
         seen = again;
         finished = false;
-        holding = false;
+        holding = ask.autoplay === false;
+        initialPosition = Number(ask.at) || 0;
+        if (holding) fade(0, 0);
         adTold = false;
         monitor(true);
         asked = 0;
         told = '';
         // The song that is already loaded (repeat, or the same one picked again) only needs rewinding.
-        if (again) { p.seekTo(0, true); p.playVideo(); }
+        if (again) { p.seekTo(initialPosition, true); initialPosition = null; if (holding) p.pauseVideo(); else p.playVideo(); }
         else open(ask.id);
       };
       // Across a skip the last song fades out first, as this player sounds one at a time, and the new one fades in.
@@ -227,6 +235,7 @@
         monitor(false);
       });
     } else if (ask.do === 'seek') {
+      initialPosition = null;
       p.seekTo(Number(ask.at) || 0, true);
     } else if (ask.do === 'volume') {
       level = Math.round(Math.max(0, Math.min(1, Number(ask.level) || 0)) * 100);

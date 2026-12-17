@@ -166,10 +166,20 @@ export function initDeck({ onAddToPlaylist = null } = {}) {
     player.setVolume(Math.round(((muted ? 0 : volume) + notches * WHEEL_STEP) * 1000) / 1000);
   }, { passive: false });
 
+  const visibility = () => {
+    document.documentElement.classList.toggle('is-background', document.hidden);
+    if (!document.hidden) {
+      if (!scrubbing) drawTime(player.state.time);
+      drawBackdrop();
+      retheme();
+    }
+  };
+  document.addEventListener('visibilitychange', visibility);
+  visibility();
   player.on((kind) => {
     if (kind === 'track') { drawTrack(); drawQueue(); drawTime(player.state.time); }
     else if (kind === 'state') drawState();
-    else if (kind === 'time') { if (!scrubbing) drawTime(player.state.time); }
+    else if (kind === 'time') { if (!scrubbing && !document.hidden) drawTime(player.state.time); }
     else if (kind === 'queue') drawQueue();
     else if (kind === 'modes') drawModes();
     else if (kind === 'volume') drawVolume();
@@ -197,6 +207,7 @@ function drawLike() {
 // ---- blurred cover backdrop ---------------------------------------------------------------------
 
 function drawBackdrop() {
+  if (document.hidden) return;
   const host = $('backdrop');
   if (!host) return;
   const track = player.current();
@@ -222,6 +233,7 @@ function drawBackdrop() {
 // ---- theme --------------------------------------------------------------------------------------
 
 async function retheme({ instant = false } = {}) {
+  if (document.hidden) return;
   const track = player.current();
   const key = (track ? artSrc(track.art, 48) : null) + '|' + prefs.keepDark;
   if (key === themedFor) return;

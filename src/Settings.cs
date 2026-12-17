@@ -44,6 +44,7 @@ sealed class Settings
     /// <summary>How long playing and pausing fade in and out, in milliseconds (0 cuts straight away).</summary>
     public int PauseFadeMs { get; set; } = 150;
     /// <summary>How long a skipped song fades into the next, in milliseconds (0 cuts straight away).</summary>
+    public bool ShortSkip { get; set; } = true;
     public int CrossfadeMs { get; set; } = 800;
 
     /// <summary>Saved copies of pages not opened or played from for this many days are forgotten (0 keeps them).</summary>

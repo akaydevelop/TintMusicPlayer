@@ -3,8 +3,13 @@
 // sight by the host, or failing that through the <audio> element once yt-dlp has found where
 // their audio is. The queue lives here so every kind of song can sit in the same line.
 
+import { createFader } from './crossfade.js';
+import { queueControls, shuffled } from './queue.js';
+import { createPreloader } from './preload.js';
+import * as diagnostics from './diagnostics.js';
 import * as apple from './apple.js';
 import * as youtube from './youtube.js';
+import { matchesSpotifyTrack, spotifyEnded, queueIds, watchStart } from './spotify-start.js';
 import * as spotify from './spotify.js';
 import { toast } from './ui.js';
 import { prefs } from './prefs.js';
@@ -39,10 +44,12 @@ const emit = (kind) => listeners.forEach((fn) => fn(kind));
 
 let engine = null;        // 'local' | 'apple' | 'page' | null (nothing loaded yet)
 let session = 0;          // bumps every time a different song is started
-let unshuffled = null;    // the queue order from before shuffle was switched on
+const order = { original: null };    // the queue order from before shuffle was switched on
 let failures = 0;
 let appleChain = Promise.resolve();
 let appleBusy = false;
+let applePrepared = null;
+let appleTimer, spotifyIdle;
 let appleWired = null;
 
 // ---- fades --------------------------------------------------------------------------------------
@@ -50,36 +57,7 @@ let appleWired = null;
 // The YouTube Music page does its own fading, being told how long to take (see youtube-page.js).
 
 const level = () => (state.muted ? 0 : state.volume);
-// Equal power, so two songs crossing don't dip in loudness halfway.
-const curve = (gain) => Math.sin(gain * Math.PI / 2);
-
-function fader(apply) {
-  let gain = 1;
-  let run = 0;
-  const self = {
-    apply: () => apply(level() * curve(gain)),
-    /** Fades to `target` in `ms` for the whole way (part of the way takes part of the time). True once there, false if overtaken. */
-    to(target, ms) {
-      const my = ++run;
-      const from = gain;
-      const span = ms * Math.abs(target - from);
-      const began = performance.now();
-      return new Promise((resolve) => {
-        // Worked out from the clock, so a late timer only makes the fade coarser, never longer.
-        const step = () => {
-          if (my !== run) return resolve(false);
-          const t = span > 0 ? Math.min(1, (performance.now() - began) / span) : 1;
-          gain = from + (target - from) * t;
-          self.apply();
-          if (t < 1) setTimeout(step, 10);
-          else resolve(true);
-        };
-        step();
-      });
-    },
-  };
-  return self;
-}
+const fader = apply => createFader(apply, level);
 
 const gains = new Map(players.map((el) => [el, fader((v) => { el.volume = v; })]));
 const localGain = () => gains.get(audio);
@@ -132,11 +110,16 @@ function hushOthers(next) {
     return;
   }
   if (engine === next) return;
+  if (next === 'spotify') clearTimeout(spotifyIdle);
   if (engine === 'apple') {
     if (ms) appleGain.to(0, ms).then((done) => { if (done && engine !== 'apple') hushApple(); });
     else hushApple();
   } else if (engine === 'spotify') {
     stopSpotifyClock();
+    clearTimeout(spotifyIdle);
+    spotifyIdle = setTimeout(() => {
+      if (engine !== 'spotify') spotify.disconnectPlayer();
+    }, 300000);
     if (ms) spotifyGain.to(0, ms).then((done) => { if (done && engine !== 'spotify') spotify.pausePlayback(); });
     else spotify.pausePlayback();
   } else if (engine === 'page') tellPage({ do: 'stop', fade: ms });
@@ -155,7 +138,7 @@ function fail(my, message, { skip = true, last = false } = {}) {
   state.error = message;
   emit('state');
   // Skip past a song that won't play, but don't run through the whole queue if nothing will.
-  if (skip && ++failures <= 3 && state.index < state.queue.length - 1) setTimeout(() => { if (my === session) advance(false); }, 1200);
+  if (skip && ++failures <= 3 && state.index < state.queue.length - 1) setTimeout(() => { if (my === session) advance(false, 'recovery'); }, 1200);
 }
 
 // ---- the same song from the other service ------------------------------------------------------
@@ -200,7 +183,7 @@ async function playElsewhere(my, track, message, options) {
     told.add(from);
     toast(`${NAMES[from]} wouldn't play this song, so it is coming from ${NAMES[found.source]}. Others it won't play will do the same.`, { ms: 6000 });
   }
-  start(state.index);
+  start(state.index, { trigger: 'fallback' });
 }
 
 /**
@@ -208,13 +191,19 @@ async function playElsewhere(my, track, message, options) {
  * `from`: where in the song to begin, asked for (as a function) at the moment the engine is ready to begin,
  * so the time spent finding the song is counted (Music Together starts a song where the host is).
  */
-function start(index, { autoplay = true, skip = false, fadeUp = false, from = null } = {}) {
+function start(index, { autoplay = true, skip = false, fadeUp = false, from = null, trigger = from ? 'jam' : 'manual' } = {}) {
   const track = state.queue[index];
   if (!track) return;
+  const short = !!prefs.shortSkip && skip && trigger === 'manual';
   blend = skip && autoplay && engine && state.playing && !state.loading ? prefs.crossfadeMs || 0 : 0;
+  if (short) blend = Math.min(200, blend);
   rise = blend || (fadeUp && autoplay ? prefs.pauseFadeMs || 0 : 0);
   pausing = false;
   const my = ++session;
+  clearTimeout(appleTimer);
+  diagnostics.begin(track.source, autoplay, trigger, blend, short && blend > 0);
+  const buffered = (track.source === 'local' || (track.source === 'youtube' && !usesPage(track))) && preload.take(track);
+  preload.cancel();
   state.index = index;
   state.time = 0;
   state.duration = track.duration || 0;
@@ -231,19 +220,42 @@ function start(index, { autoplay = true, skip = false, fadeUp = false, from = nu
     return;
   }
 
-  if (track.source === 'local') {
+  // A restored queue can be used before the services finish booting. Wait
+  // only for the selected service, without restarting the session or its clock.
+  const pending = track.source === 'apple' && apple.getStatus() === 'loading' ? apple.settled()
+    : track.source === 'youtube' && !youtube.getStatus() ? youtube.settled()
+    : track.source === 'spotify' && !spotify.getStatus() ? spotify.settled() : null;
+  if (pending && !buffered) {
+    hushOthers(null);
+    engine = null;
+    pending.then(() => {
+      if (my === session) launch(my, track, autoplay, from, null);
+    }, e => fail(my, e.message));
+    return;
+  }
+  launch(my, track, autoplay, from, buffered);
+}
+
+function launch(my, track, autoplay, from, buffered) {
+  if (track.source === 'local' || buffered) {
     const ms = rise;
     hushOthers('local');
+    if (buffered && audio !== buffered.el) {
+      audio.pause();
+      audio = buffered.el;
+    }
     engine = 'local';
     startQuiet(my, localGain(), ms);
-    audio.src = `media/${track.fileId}`;
+    if (!buffered) audio.src = `media/${track.fileId}`;
+    else if (track.source === 'youtube') state.format = { codec: buffered.info.codec, kbps: buffered.info.kbps };
+    diagnostics.stage(track.source, buffered ? 'prepared' : null);
     beginAt(from);
     if (autoplay) audio.play().catch((e) => { if (e?.name !== 'AbortError') fail(my, "This file couldn't be played."); });
     return;
   }
 
   if (track.source === 'youtube') {
-    if (usesPage(track)) startOnPage(my, track);
+    if (usesPage(track)) startOnPage(my, track, autoplay, from);
     else startWithDlp(my, track, autoplay, from);
     return;
   }
@@ -278,7 +290,16 @@ function start(index, { autoplay = true, skip = false, fadeUp = false, from = nu
     appleBusy = true;
     try {
       const at = from ? Math.max(0, from()) : 0;
-      await music.setQueue({ song: track.appleId, startPlaying: autoplay, ...(at > 0.5 ? { startTime: at } : {}) });
+      const prepared = applePrepared?.music === music && applePrepared.id === track.appleId
+        && music.nowPlayingItem?.id === track.appleId && at <= 0.5 && autoplay;
+      applePrepared = null;
+      diagnostics.stage('MusicKit', prepared ? 'prepared' : null);
+      if (prepared) {
+        try { await music.play(); }
+        catch { if (my === session) await music.setQueue({ song: track.appleId, startPlaying: true }); }
+      } else {
+        await music.setQueue({ song: track.appleId, startPlaying: autoplay, ...(at > 0.5 ? { startTime: at } : {}) });
+      }
       if (my === session && !autoplay) state.loading = false;
     } catch (e) {
       fail(my, appleMessage(e));
@@ -310,7 +331,41 @@ function startSpotifyClock() {
   }, 250);
 }
 
+// A delayed paused/loading event can arrive after the last playing event.
+// Read the local SDK without issuing any playback or network commands.
+let syncTimer, sdkRevision = 0, acceptedId;
+function scheduleSpotifySync(delay) {
+  clearTimeout(syncTimer);
+  const my = session;
+  syncTimer = setTimeout(async () => {
+    if (my !== session || engine !== 'spotify' || state.error) return;
+    const revision = sdkRevision;
+    const snapshot = await spotify.getPlaybackState();
+    if (my !== session || revision !== sdkRevision || engine !== 'spotify' || state.error) return;
+    if (!pausing && snapshot && matchesSpotifyTrack(snapshot.track_window?.current_track, current(), true)) {
+      const playing = !snapshot.paused && !snapshot.loading;
+      if (playing !== state.playing || (playing && Math.abs(snapshot.position / 1000 - state.time) > 1)) {
+        diagnostics.sdkEvent('panel-resync');
+        spotifyEvent({ type: 'state', state: snapshot, polled: true });
+        return;
+      }
+    }
+    scheduleSpotifySync(state.loading ? 1000 : 4000);
+  }, delay);
+}
+
+let nativeIds = [];
+let handoff = null;
+
 function startSpotify(my, track, autoplay, from) {
+  clearTimeout(syncTimer);
+  acceptedId = null;
+  const previous = nativeIds;
+  const nativeNext = engine === 'spotify' && !from && autoplay && previous[1] === track.spotifyId
+    && spotifyPlayed === my - 1 && spotifySnap && !spotifySnap.paused;
+  const arrived = handoff;
+  handoff = null;
+  nativeIds = [];
   const ms = rise;
   const quiet = blend && engine === 'spotify' ? spotifyGain.to(0, blend) : null;
   hushOthers('spotify');
@@ -326,38 +381,94 @@ function startSpotify(my, track, autoplay, from) {
     emit('state');
     return;
   }
-  Promise.resolve(quiet).then(async () => {
-    if (my !== session) return;
+  const timing = diagnostics.spotifyTiming();
+  const valid = () => my === session && engine === 'spotify' && !state.error && !pausing && spotifyPlayed !== my;
+  const send = async prepared => {
+    if (!valid()) return;
+    nativeIds = queueIds(state.queue, state.index, !!from || state.repeat === 'one');
+    await spotify.playTrack(nativeIds, from, prepared, timing, valid);
+  };
+  const observe = () => watchStart({
+    valid, read: spotify.getPlaybackState, id: track.spotifyId, timing,
+    accept: state => spotifyEvent({ type: 'state', state }),
+    retry: async () => {
+      const prepared = await spotify.preparePlayback(timing);
+      if (!valid()) return;
+      const latest = await spotify.getPlaybackState();
+      if (!valid()) return;
+      if (latest && (!latest.loading || latest.position > 0 || latest.track_window?.current_track?.id !== track.spotifyId)) {
+        if (latest.track_window?.current_track?.id === track.spotifyId) spotifyEvent({ type: 'state', state: latest });
+        return;
+      }
+      await send(prepared);
+    },
+  }).catch(() => {}); // A probe failing must not skip a song.
+  if (arrived && arrived.track_window?.current_track?.id === track.spotifyId) {
+    nativeIds = previous.slice(1);
+    startQuiet(my, spotifyGain, 0);
+    diagnostics.stage('Spotify', 'native queue');
+    spotifyEvent({ type: 'state', state: arrived });
+    if (valid()) observe();
+    return;
+  }
+  const prepare = () => spotify.preparePlayback(timing);
+  Promise.all([nativeNext ? spotify.getPlaybackState() : prepare(), quiet]).then(async ([ready]) => {
+    if (!valid()) return;
     startQuiet(my, spotifyGain, ms);
-    await spotify.playTrack(track.spotifyId, from ? Math.max(0, from()) : 0);
+    if (nativeNext && ready?.track_window?.current_track?.id === previous[0] && ready.track_window.next_tracks?.[0]?.id === track.spotifyId) {
+      nativeIds = previous.slice(1);
+      diagnostics.stage('Spotify', 'native skip');
+      try { await spotify.nextNative(); }
+      catch { if (valid()) await send(await prepare()); }
+    } else {
+      if (!valid()) return;
+      diagnostics.stage('Spotify');
+      await send(nativeNext ? await prepare() : ready);
+    }
+    if (valid()) {
+      scheduleSpotifySync(600);
+      observe();
+    }
   }).catch((e) => {
     if (my === session) fail(my, e?.message || "Spotify couldn't play this song.");
   });
 }
 
-spotify.onPlayback((ev) => {
+spotify.onPlayback(spotifyEvent);
+function spotifyEvent(ev) {
   const track = current();
   if (engine !== 'spotify' || track?.source !== 'spotify') return;
   if (ev.type === 'error') return fail(session, ev.message || "Spotify couldn't play this song.");
   if (ev.type !== 'state' || !ev.state) return;
 
   const s = ev.state;
-  const curId = s.track_window?.current_track?.id;
-  if (curId && curId !== track.spotifyId) {
+  const item = s.track_window?.current_track;
+  if (!item) return;
+  const curId = item.id;
+  if (!(acceptedId && acceptedId === curId) && !matchesSpotifyTrack(item, track, ev.polled)) {
     // Spotify moved on from our track on its own, or an older track state arrived late.
-    if (spotifyPlayed === session && s.track_window?.previous_tracks?.some((t) => t.id === track.spotifyId)) {
+    if (spotifyPlayed === session && s.track_window?.previous_tracks?.some(t => matchesSpotifyTrack(t, track) || (acceptedId && t.id === acceptedId))) {
       stopSpotifyClock();
+      if (nativeIds[1] === curId && state.queue[state.index + 1]?.spotifyId === curId && state.repeat !== 'one') {
+        handoff = s;
+      } else {
+        spotify.pausePlayback();
+      }
       finished();
+      if (handoff) { handoff = null; spotify.pausePlayback(); }
     }
     return;
   }
 
+  ++sdkRevision;
+  acceptedId = curId;
+  scheduleSpotifySync(s.paused || s.loading ? 650 : 4000);
   const prev = spotifySnap;
   const dur = (s.duration || 0) / 1000;
   if (dur > 0) state.duration = dur;
 
-  // Detect natural end of single-track playback: was playing near end (or playing), now paused at position 0.
-  if (spotifyPlayed === session && prev && !prev.paused && s.paused && s.position === 0 && !pausing) {
+  // A transient reset to zero during buffering is not an end-of-track signal.
+  if (spotifyPlayed === session && !pausing && spotifyEnded(prev, s, s.duration || prev?.durationMs)) {
     stopSpotifyClock();
     spotifySnap = { positionMs: 0, at: performance.now(), durationMs: s.duration || 0, paused: true, trackId: curId };
     finished();
@@ -374,6 +485,7 @@ spotify.onPlayback((ev) => {
     sounding(spotifyGain);
   }
   const loading = !!s.loading || (s.paused && spotifyPlayed !== session && state.loading);
+  if (loading && !state.loading && state.playing) diagnostics.waiting();
   const changed = playing !== state.playing || loading !== state.loading;
   state.playing = playing;
   state.loading = loading;
@@ -381,7 +493,7 @@ spotify.onPlayback((ev) => {
   state.time = (s.position || 0) / 1000;
   if (changed) emit('state');
   emit('time');
-});
+}
 
 // ---- YouTube songs ------------------------------------------------------------------------------
 
@@ -402,6 +514,53 @@ let reloadedPage = false;
 const usesPage = (track) => prefs.youtubePlayer !== 'ytdlp' && youtube.isSignedIn() && !youtube.isExpired() && !!window.chrome?.webview
   && !notOnPage.has(track) && !(youtube.getsAdverts() && youtube.getStatus()?.tool);
 
+const preload = createPreloader(players, () => audio, youtube.stream, usesPage, youtube.warm, spotify.warm);
+const predictions = new WeakMap();
+export function predict(placeholder, track) {
+  predictions.set(placeholder, track);
+  if (state.playing && state.queue.slice(state.index + 1, state.index + 3).includes(placeholder)) prepareNext();
+}
+
+function prepareNext() {
+  const tracks = state.queue.slice(state.index + 1, state.index + 3);
+  if (tracks[0]?.source !== 'together') {
+    if (state.repeat === 'one') tracks.splice(0, 2, current());
+    else if (!tracks.length && state.repeat === 'all') tracks.push(state.queue[0]);
+  }
+  const spareBusy = players.some(p => p !== audio && !p.paused);
+  const next = tracks.map(t => predictions.get(t) || t);
+  preload.plan(next, spareBusy ? (prefs.crossfadeMs || 0) + 100 : 250);
+  // Only stage a paused MusicKit queue when another engine owns playback.
+  // A live MusicKit queue must never be displaced by a prediction.
+  clearTimeout(appleTimer);
+  const id = next[0]?.appleId;
+  const my = session;
+  if (id && engine !== 'apple' && next[0].playable !== false) {
+    appleTimer = setTimeout(() => {
+      appleChain = appleChain.then(async () => {
+        const music = apple.instance();
+        if (my !== session || !state.playing || !music?.isAuthorized || music.isPlaying) return;
+        applePrepared = null;
+        try {
+          await music.setQueue({ song: id, startPlaying: false });
+          applePrepared = { id, music };
+        } catch { /* Retry normally if the song is selected. */ }
+      });
+    }, (prefs.crossfadeMs || 0) + 500);
+  }
+}
+
+let preparedSession = -1;
+on(kind => {
+  if (kind === 'state' && state.playing && !state.loading) {
+    diagnostics.playing();
+    if (preparedSession === session) return;
+    preparedSession = session;
+    prepareNext();
+  } else if (state.playing && (kind === 'queue' || kind === 'modes')) prepareNext();
+});
+
+let pageStart;
 let signedOutTold = false;
 
 /** The site's player played an advert (signed out, or no Premium): say so once, and look again at the sign-in. */
@@ -413,7 +572,8 @@ function signedOut() {
   youtube.init();
 }
 
-function startOnPage(my, track) {
+function startOnPage(my, track, autoplay, from) {
+  pageStart = { autoplay, from };
   const ms = rise;
   hushOthers('page');
   engine = 'page';
@@ -424,7 +584,8 @@ function startOnPage(my, track) {
     if (my !== session) return;
     if (!open) return leavePage(my, track);
     tellPage({ do: 'volume', level: state.muted ? 0 : state.volume });
-    tellPage({ do: 'load', id: track.youtubeId, fade: ms });
+    diagnostics.stage('YouTube page');
+    tellPage({ do: 'load', id: track.youtubeId, fade: ms, autoplay: pageStart.autoplay, at: from ? Math.max(0, from()) : 0 });
     pageTimer = setTimeout(() => { if (pagePlayed !== my) leavePage(my, track); }, PAGE_WAIT);
   });
 }
@@ -434,7 +595,7 @@ function leavePage(my, track) {
   if (my !== session || engine !== 'page') return;
   notOnPage.add(track);
   youtube.forgetPage(); // in case the page itself has gone, the next song opens it afresh
-  startWithDlp(my, track, true);
+  startWithDlp(my, track, pageStart.autoplay, pageStart.from);
 }
 
 window.chrome?.webview?.addEventListener('message', ({ data }) => {
@@ -445,7 +606,13 @@ window.chrome?.webview?.addEventListener('message', ({ data }) => {
   if (data.is === 'advert') { youtube.sawAdvert(); signedOut(); return leavePage(session, track); }
   if (data.is !== 'state') return;
 
+  if (data.state === 'paused' && !pageStart.autoplay) {
+    pagePlayed = session;
+    clearTimeout(pageTimer);
+  }
   if (data.state === 'playing' && pagePlayed !== session) {
+    const at = pageStart.from?.();
+    if (at > 0.5 && Math.abs(at - data.time) > 0.75) tellPage({ do: 'seek', at });
     pagePlayed = session;
     failures = 0;
   }
@@ -454,6 +621,7 @@ window.chrome?.webview?.addEventListener('message', ({ data }) => {
   const loading = data.state === 'loading' || (data.state === 'paused' && pagePlayed !== session);
   const format = data.format || state.format;
   if (data.format && data.format.kbps < HIGH_KBPS && !reloadedPage) reloadPage = reloadedPage = true;
+  if (loading && !state.loading && state.playing) diagnostics.waiting();
   const changed = playing !== state.playing || loading !== state.loading || format?.kbps !== state.format?.kbps || format?.codec !== state.format?.codec;
   state.playing = playing;
   state.loading = loading;
@@ -485,15 +653,12 @@ function startWithDlp(my, track, autoplay, from = null) {
   youtube.stream(track.youtubeId).then((found) => {
     if (my !== session) return;
     state.format = { codec: found.codec, kbps: found.kbps };
+    diagnostics.stage('yt-dlp', found.cached ? 'URL reused' : 'new URL');
     audio.src = found.url;
     beginAt(from);
     if (autoplay) audio.play().catch((e) => { if (e?.name !== 'AbortError') fail(my, "YouTube's audio for this song wouldn't play."); });
     else state.loading = false;
     emit('state');
-    // Look the next two songs up now, so they start without the wait.
-    for (const after of state.queue.slice(state.index + 1, state.index + 3)) {
-      if (after?.source === 'youtube' && !usesPage(after)) youtube.stream(after.youtubeId).catch(() => {});
-    }
     // When YouTube turns the connection away, trying the next song would only knock again.
   }, (e) => fail(my, e?.message || "This song couldn't be fetched from YouTube.", { skip: !e?.refused }));
 }
@@ -529,6 +694,7 @@ function wireApple(music) {
     // While a song is being put in, MusicKit passes through "paused" and "stopped" on its way to
     // playing. That isn't a pause anyone made (and Music Together would tell the others it was).
     if (appleBusy && state.loading && s !== S.playing) return;
+    if (state.playing && (s === S.waiting || s === S.stalled)) diagnostics.waiting();
     state.playing = s === S.playing;
     state.loading = s === S.loading || s === S.waiting || s === S.stalled || s === S.seeking;
     if (state.playing) { failures = 0; state.error = null; sounding(appleGain); }
@@ -555,6 +721,7 @@ function wireApple(music) {
 /** Listens to both elements, but only hears from the one playing the current song. */
 const onAudio = (name, fn) => players.forEach((el) => el.addEventListener(name, () => { if (el === audio && engine === 'local') fn(); }));
 
+onAudio('loadeddata', diagnostics.mediaReady);
 onAudio('playing', () => {
   failures = 0;
   state.playing = true; state.loading = false; state.error = null;
@@ -567,6 +734,7 @@ onAudio('pause', () => {
   emit('state');
 });
 onAudio('waiting', () => {
+  diagnostics.waiting();
   state.loading = true;
   emit('state');
 });
@@ -619,7 +787,7 @@ function finished() {
   advance(true);
 }
 
-function advance(auto) {
+function advance(auto, trigger = auto ? 'automatic' : 'manual') {
   if (guarded(auto ? 'ended' : 'advance')) {
     if (auto) {
       state.playing = false;
@@ -628,7 +796,7 @@ function advance(auto) {
     }
     return;
   }
-  if (auto && state.repeat === 'one') return start(state.index);
+  if (auto && state.repeat === 'one') return start(state.index, { trigger: 'automatic' });
   let next = state.index + 1;
   if (next >= state.queue.length) {
     if (state.repeat !== 'all' || !state.queue.length) {
@@ -643,7 +811,7 @@ function advance(auto) {
     }
     next = 0;
   }
-  start(next, { skip: !auto });
+  start(next, { skip: !auto, trigger });
 }
 
 export function next() {
@@ -663,7 +831,10 @@ export function toggle() {
   if (!track) return;
   if (!engine || state.error) return start(state.index, { fadeUp: true });
   const ms = prefs.pauseFadeMs || 0;
-  if (engine === 'page') return tellPage({ do: state.playing || state.loading ? 'pause' : 'play', fade: ms });
+  if (engine === 'page') {
+    pageStart.autoplay = !(state.playing || state.loading);
+    return tellPage({ do: pageStart.autoplay ? 'play' : 'pause', fade: ms });
+  }
 
   if (engine === 'spotify') {
     if (state.playing && !pausing) {
@@ -744,15 +915,6 @@ export function jumpTo(index) {
 
 // ---- building the queue -------------------------------------------------------------------------
 
-function shuffled(list) {
-  const out = list.slice();
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
-
 /** Replaces the queue with `tracks` and plays from `startIndex` (or only loads it, without `autoplay`). */
 export function playList(tracks, startIndex = 0, { shuffle = null, autoplay = true, from = null } = {}) {
   if (guarded('playList', tracks, startIndex)) return;
@@ -766,90 +928,18 @@ export function playList(tracks, startIndex = 0, { shuffle = null, autoplay = tr
   const first = wanted || tracks[0];
   failures = 0;
   if (state.shuffle) {
-    unshuffled = tracks.slice();
+    order.original = tracks.slice();
     const rest = tracks.filter((t) => t !== first);
     const lead = shuffle === true ? shuffled(tracks) : [first, ...shuffled(rest)];
     state.queue = lead;
     emit('queue');
     start(0, { skip: true, autoplay, from });
   } else {
-    unshuffled = null;
+    order.original = null;
     state.queue = tracks.slice();
     emit('queue');
     start(tracks.indexOf(first), { skip: true, autoplay, from });
   }
-}
-
-export function playNext(tracks) {
-  if (guarded('playNext', tracks)) return;
-  tracks = tracks.filter((t) => t.playable !== false);
-  if (!tracks.length) return;
-  if (!state.queue.length) return playList(tracks, 0);
-  state.queue.splice(state.index + 1, 0, ...tracks);
-  unshuffled?.push(...tracks);
-  emit('queue');
-  save();
-}
-
-export function addToQueue(tracks) {
-  if (guarded('addToQueue', tracks)) return;
-  tracks = tracks.filter((t) => t.playable !== false);
-  if (!tracks.length) return;
-  if (!state.queue.length) return playList(tracks, 0);
-  state.queue.push(...tracks);
-  unshuffled?.push(...tracks);
-  emit('queue');
-  save();
-}
-
-export function removeAt(index) {
-  if (guarded('remove', index)) return;
-  if (index === state.index || index < 0 || index >= state.queue.length) return;
-  const [gone] = state.queue.splice(index, 1);
-  if (unshuffled) {
-    const at = unshuffled.indexOf(gone);
-    if (at >= 0) unshuffled.splice(at, 1);
-  }
-  if (index < state.index) state.index--;
-  emit('queue');
-  save();
-}
-
-/** Drops everything waiting after the current song. */
-export function clearUpcoming() {
-  if (guarded('clear')) return;
-  const kept = state.queue.slice(0, state.index + 1);
-  if (unshuffled) unshuffled = unshuffled.filter((t) => kept.includes(t));
-  state.queue = kept;
-  emit('queue');
-  save();
-}
-
-export function setShuffle(on) {
-  if (guarded('shuffle', on)) return;
-  if (on === state.shuffle) return;
-  state.shuffle = on;
-  const now = current();
-  if (now) {
-    if (on) {
-      unshuffled = state.queue.slice();
-      state.queue = [...state.queue.slice(0, state.index + 1), ...shuffled(state.queue.slice(state.index + 1))];
-    } else if (unshuffled) {
-      state.queue = unshuffled;
-      state.index = Math.max(0, state.queue.indexOf(now));
-      unshuffled = null;
-    }
-    emit('queue');
-  }
-  emit('modes');
-  save();
-}
-
-export function cycleRepeat() {
-  if (guarded('repeat')) return;
-  state.repeat = state.repeat === 'off' ? 'all' : state.repeat === 'all' ? 'one' : 'off';
-  emit('modes');
-  save();
 }
 
 export function setVolume(volume, { muted = false } = {}) {
@@ -873,6 +963,8 @@ const guarded = (action, ...details) => !!guard?.(action, ...details);
 
 /** Stops whatever is sounding, without moving through the queue. */
 export function halt() {
+  clearTimeout(appleTimer);
+  preload.cancel();
   ++session; // a song still starting gives up
   blend = 0;
   pausing = false;
@@ -884,17 +976,9 @@ export function halt() {
   emit('state');
 }
 
-/** Puts `tracks` in line after the current song, in place of whatever was there. */
-export function replaceUpcoming(tracks) {
-  state.queue = [...state.queue.slice(0, state.index + 1), ...tracks];
-  unshuffled = null;
-  emit('queue');
-  save();
-}
-
 /** What the queue and modes are now, to put back later with reinstate(). */
 export function snapshot() {
-  return { queue: state.queue.slice(), index: state.index, shuffle: state.shuffle, repeat: state.repeat, unshuffled: unshuffled?.slice() || null };
+  return { queue: state.queue.slice(), index: state.index, shuffle: state.shuffle, repeat: state.repeat, unshuffled: order.original?.slice() || null };
 }
 
 /** Puts back a snapshot(), stopped on the song that was current then. */
@@ -904,13 +988,16 @@ export function reinstate(snap) {
   state.index = snap.index;
   state.shuffle = snap.shuffle;
   state.repeat = snap.repeat;
-  unshuffled = snap.unshuffled;
+  order.original = snap.unshuffled;
   state.time = 0;
   state.error = null;
   state.duration = current()?.duration || 0;
   emit('queue'); emit('track'); emit('modes'); emit('time');
   save();
 }
+
+export const { playNext, addToQueue, removeAt, clearUpcoming, setShuffle, cycleRepeat, replaceUpcoming } =
+  queueControls({ state, order, guarded, current, emit, save, playList });
 
 // ---- window title -------------------------------------------------------------------------------
 

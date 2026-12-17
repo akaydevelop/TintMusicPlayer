@@ -1,9 +1,12 @@
+import { select } from './ui.js';
+import { convertPlaylist } from './convert.js';
 // Every page in the browsing pane. A view is a function that returns { el, refresh?, destroy? }.
 // `refresh` is called when the data behind the page changes (a scan finished, more of the Apple
 // Music library arrived, a different song started).
 
 import { h, fill, cover, fmtTime, fmtLength, plural, showMenu, showPopover, closeMenu, toast, replay, copyText, VirtualList, VirtualGrid } from './ui.js';
 import { openAbout } from './closer.js';
+import * as diagnostics from './diagnostics.js';
 import * as player from './player.js';
 import * as apple from './apple.js';
 import * as youtube from './youtube.js';
@@ -93,73 +96,6 @@ function segmented(label, options, value, onPick, { iconsOnly = false } = {}) {
     ro.observe(wrap);
   }
   return wrap;
-}
-
-function select(label, options, value, onPick) {
-  const current = options.find(([id]) => id === value) || options[0] || ['', ''];
-  let open = false;
-  const btn = h('button', {
-    type: 'button',
-    class: 'select-btn',
-    'aria-label': `${label}: ${current[1]}`,
-    'aria-haspopup': 'listbox',
-    'aria-expanded': 'false',
-  },
-    h('span', { class: 'select-label' }, current[1]),
-    h('span', { class: 'select-chev', icon: 'chevronDown' }));
-
-  function toggle() {
-    if (open) { closeMenu(); return; }
-    open = true;
-    btn.classList.add('is-open');
-    btn.setAttribute('aria-expanded', 'true');
-    const r = btn.getBoundingClientRect();
-    const list = h('div', { class: 'select-menu', role: 'listbox', 'aria-label': label },
-      options.map(([id, text]) => {
-        const active = id === value;
-        return h('button', {
-          type: 'button',
-          role: 'option',
-          class: 'select-opt' + (active ? ' is-active' : ''),
-          'aria-selected': String(active),
-          onclick: () => {
-            closeMenu();
-            if (id !== value) onPick(id);
-            btn.focus({ preventScroll: true });
-          },
-        },
-          h('span', { class: 'select-opt-mark', icon: active ? 'check' : null }),
-          h('span', { class: 'select-opt-text' }, text));
-      }));
-    list.style.minWidth = Math.max(168, Math.round(r.width)) + 'px';
-    list.addEventListener('keydown', (e) => {
-      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
-      const opts = [...list.querySelectorAll('.select-opt')];
-      if (!opts.length) return;
-      e.preventDefault();
-      const at = opts.indexOf(document.activeElement);
-      const next = e.key === 'Home' ? 0 : e.key === 'End' ? opts.length - 1
-        : (at + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length;
-      opts[next].focus();
-    });
-    const alignRight = r.left + Math.max(168, r.width) > window.innerWidth - 16;
-    showPopover(r.left, r.bottom + 6, list, {
-      anchor: r,
-      align: alignRight ? 'right' : 'left',
-      onClose: () => {
-        open = false;
-        btn.classList.remove('is-open');
-        btn.setAttribute('aria-expanded', 'false');
-      },
-    });
-    (list.querySelector('.select-opt.is-active') || list.querySelector('.select-opt'))?.focus();
-  }
-
-  btn.addEventListener('click', toggle);
-  btn.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!open) toggle(); }
-  });
-  return h('div', { class: 'select' }, btn);
 }
 
 function emptyState(title, body, ...actions) {
@@ -525,6 +461,17 @@ function trackMenu(x, y, track, { playlistHref = null, playlistSource = null, pl
   ]);
 }
 
+let rowWarmTimer;
+function warmRow(track) {
+  clearTimeout(rowWarmTimer);
+  if (track.playable === false || !['youtube', 'spotify'].includes(track.source)) return;
+  rowWarmTimer = setTimeout(() => {
+    if (document.hidden) return;
+    if (track.source === 'youtube') youtube.warm();
+    else spotify.warm();
+  }, 250);
+}
+
 function trackRow(tracks, i, { numbered = false, showAlbum = true, albumArtist = null, showSource = false, playlistHref = null, playlistSource = null, playlistId = null, onRemoved = null } = {}) {
   const track = tracks[i];
   const isCurrent = player.current()?.id === track.id;
@@ -543,6 +490,10 @@ function trackRow(tracks, i, { numbered = false, showAlbum = true, albumArtist =
     class: 'row' + (isCurrent ? ' is-current' : '') + (track.playable === false ? ' is-off' : '') + (numbered ? ' is-numbered' : ''),
     role: 'listitem',
     tabIndex: 0,
+    onpointerenter: () => warmRow(track),
+    onpointerleave: () => clearTimeout(rowWarmTimer),
+    onfocus: () => warmRow(track),
+    onblur: () => clearTimeout(rowWarmTimer),
     title: track.playable === false ? track.reason : null,
     onclick: (e) => { if (!e.target.closest('.row-more, .row-like')) play(); },
     onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) play(); },
@@ -783,6 +734,8 @@ function savedMenuItems(x, y, saved) {
 }
 
 function playlistMenu(x, y, item) {
+  const convert = { icon: 'copy', label: 'Convert playlist…',
+    run: () => runCardTracks(item, tracks => convertPlaylist(item.title, tracks, item.source)) };
   if (item.href === likes.LIKED_HREF) {
     showMenu(x, y, [
       { icon: 'play', label: 'Play', run: () => runCardTracks(item, (tracks) => player.playList(tracks, 0, { shuffle: false })) },
@@ -791,6 +744,7 @@ function playlistMenu(x, y, item) {
       { icon: 'listStart', label: 'Play next', run: () => runCardTracks(item, (tracks) => { player.playNext(tracks); toast('"Liked songs" plays next'); }) },
       { icon: 'listEnd', label: 'Add to queue', run: () => runCardTracks(item, (tracks) => { player.addToQueue(tracks); toast('Added "Liked songs" to the queue'); }) },
       { sep: true },
+      convert,
       { icon: 'copy', label: 'Copy title', run: () => copyText(item.title, 'Title copied') },
     ]);
     return;
@@ -801,6 +755,7 @@ function playlistMenu(x, y, item) {
     { icon: 'play', label: 'Play', run: () => runCardTracks(item, (tracks) => player.playList(tracks, 0, { shuffle: false })) },
     { icon: 'shuffle', label: 'Shuffle', run: () => runCardTracks(item, (tracks) => player.playList(tracks, 0, { shuffle: true })) },
     { sep: true },
+    convert,
     ...(saved ? savedMenuItems(x, y, saved) : [
       { icon: 'bookmark', label: 'Save in Tint', run: () => saveInTint(item) },
       { icon: 'pin', label: 'Pin to the top', run: async () => { if (await saveInTint(item, true)) collection.setPinned(item.href, true); } },
@@ -1661,7 +1616,8 @@ function homeView() {
 function detailHead({ art, artEl, kind, title, byline, bylineHref, facts, description, tracks, saveAs, extra, extraMenu }) {
   const playable = tracks.filter((t) => t.playable !== false);
   const save = saveAs && saveArea(saveAs);
-  const moreDisabled = !playable.length && !extraMenu?.length;
+  const canConvert = tracks.length > 0 && location.hash.startsWith('#/playlist/');
+  const moreDisabled = !canConvert && !playable.length && !extraMenu?.length;
   return h('header', { class: 'detail-head' },
     h('div', { class: 'detail-art' }, artEl || cover(art, 240, { lazy: false })),
     h('div', { class: 'detail-text' },
@@ -1678,11 +1634,15 @@ function detailHead({ art, artEl, kind, title, byline, bylineHref, facts, descri
           h('span', { class: 'btn-icon', icon: 'shuffle' }), 'Shuffle'),
         save,
         extra,
+        canConvert && h('button', {
+          class: 'btn', title: 'Convert playlist', onclick: () => convertPlaylist(title, tracks, saveAs?.source),
+        }, h('span', { class: 'btn-icon', icon: 'copy' }), 'Convert'),
         h('button', {
           class: 'icon-btn', icon: 'more', 'aria-label': 'More', title: 'More', disabled: moreDisabled,
           onclick: (e) => {
             const r = e.currentTarget.getBoundingClientRect();
             const items = [
+              canConvert && { icon: 'copy', label: 'Convert playlist…', run: () => convertPlaylist(title, tracks, saveAs?.source) },
               playable.length && { icon: 'listPlus', label: 'Add all to playlist…', run: () => playlistPanel(r.left, r.bottom + 4, playable) },
               playable.length && { icon: 'listStart', label: 'Play next', run: () => { player.playNext(tracks); toast(`"${title}" plays next`); } },
               playable.length && { icon: 'listEnd', label: 'Add to queue', run: () => { player.addToQueue(tracks); toast(`Added "${title}" to the queue`); } },
@@ -1953,6 +1913,7 @@ function youtubePlaylistView({ scroller, params }) {
 }
 
 function spotifyAlbumView({ scroller, params }) {
+  spotify.warm();
   if (!spotify.isSignedIn()) {
     return {
       el: h('section', { class: 'page' }, pageHead('Album'),
@@ -1975,6 +1936,7 @@ function spotifyAlbumView({ scroller, params }) {
 }
 
 function spotifyPlaylistView({ scroller, params }) {
+  spotify.warm();
   const href = `#/playlist/s/${encodeURIComponent(params[0])}`;
   const saved = collection.find(href)?.tracks?.length ? collection.find(href) : null;
   if (!spotify.isSignedIn() && !saved) {
@@ -3148,6 +3110,8 @@ function settingsView({ scroller, params } = {}) {
   function playbackSection() {
     return setSec('playback', 'Playback', 'play',
       durationRow('Fade on play & pause', 'A short fade instead of the sound cutting in and out.', 'pauseFadeMs', 1000, 10),
+      setRow('Short skip fade', 'Limit the fade to 200 ms when selecting a song or pressing Next or Previous. Shorter fades are preserved.',
+        toggleSwitch(prefs.shortSkip, e => savePrefs({ shortSkip: e.target.checked }), { label: 'Short skip fade' })),
       durationRow('Crossfade when skipping', 'How long a skipped song fades into the next. Two Apple Music songs or two YouTube Music player songs fade sequentially.', 'crossfadeMs', 5000, 100));
   }
 
@@ -3296,8 +3260,10 @@ function settingsView({ scroller, params } = {}) {
 
   function youtubeSection() {
     const status = youtube.getStatus();
+    if (status?.versionPending && !youtube.settled()) youtube.init();
     let found = "Tint couldn't check whether yt-dlp is on this PC.";
     if (status && !status.tool) found = "yt-dlp isn't installed. Sign in to Google to use YouTube Music's own player; install yt-dlp only if you want the fallback player.";
+    else if (status?.versionPending) found = 'Checking yt-dlp version…';
     else if (status) found = `Using yt-dlp ${status.version || '(found, but would not start)'} (${status.tool === 'own' ? "Tint's own copy" : 'system PATH'}).`;
 
     const rows = [
@@ -3559,6 +3525,26 @@ function settingsView({ scroller, params } = {}) {
   let cacheSize = null;
   const sizeText = (bytes) => (bytes < 1024 * 1024 ? `${Math.max(1, Math.round(bytes / 1024))} KB` : `${(bytes / 1024 / 1024).toFixed(1)} MB`);
   const loadCacheSize = () => pagecache.size().then((s) => { cacheSize = s; draw(); }, () => {});
+  let diagnosticPath = null;
+  let exportingDiagnostics = false;
+  async function exportDiagnostics() {
+    if (exportingDiagnostics) return;
+    const report = diagnostics.report();
+    if (!report) return toast('Play a song before exporting diagnostics.');
+    exportingDiagnostics = true;
+    try {
+      const { path } = await post('/api/export-diagnostics', report);
+      if (!path) throw new Error();
+      diagnosticPath = path;
+      toast('Diagnostics saved in Downloads');
+    } catch {
+      toast('Could not save diagnostics to Downloads.');
+    } finally {
+      exportingDiagnostics = false;
+      if (!settingsGone) draw();
+    }
+  }
+
   let exported = null; // where the last backup went
   let exporting = false;
 
@@ -3732,6 +3718,14 @@ function settingsView({ scroller, params } = {}) {
       { id: 'youtube', label: 'YouTube Music', icon: 'youtubeMono', el: youtubeSection() },
       { id: 'spotify', label: 'Spotify', icon: 'spotifyMono', el: spotifySection() },
       { id: 'discord', label: 'Discord', icon: 'discordMono', el: discordSection() },
+      { id: 'diagnostics', label: 'Diagnostics', icon: 'refresh',
+        el: setSec('diagnostics', 'Diagnostics', 'refresh',
+          setRow('Playback timing', diagnostics.summary(),
+            h('div', { class: 'set-inline-actions' },
+              diagnostics.active() && button('Refresh', () => draw()),
+              diagnostics.active() && button('Export', exportDiagnostics),
+              diagnosticPath && h('button', { class: 'text-btn', title: diagnosticPath, onclick: () => backup.show(diagnosticPath) }, 'Show file'),
+              button(diagnostics.active() ? 'Stop & clear' : 'Start measuring', () => { diagnostics.toggle(); draw(); })))) },
       { id: 'data', label: 'Data & cache', icon: 'database', el: cacheSection() },
     ].filter((s) => s.el);
 

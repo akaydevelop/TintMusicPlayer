@@ -42,6 +42,9 @@ sealed partial class YouTube : IDisposable
         : "yt-dlp_linux";
     static readonly string CookieFile = Path.Combine(Folder, "cookies.txt");
 
+    readonly object _streamLock = new();
+    readonly Dictionary<string, CancellationTokenSource> _waiting = new();
+    readonly Dictionary<string, (DateTime Stamp, string Version)> _versions = new();
     readonly ConcurrentDictionary<string, Task<YouTubeStream>> _streams = new();
     readonly YouTubeTokens _tokens = new(Http, Folder);
     // yt-dlp writes the cookie file back when it finishes, so signed-in fetches take turns.
@@ -68,13 +71,23 @@ sealed partial class YouTube : IDisposable
             .Select(folder => { try { return Path.Combine(folder, file); } catch { return ""; } })
             .FirstOrDefault(File.Exists);
 
-    public async Task<object> Status()
+    public async Task<object> Status(bool includeVersion = true)
     {
         var tool = Tool();
         string? version = null;
-        if (tool != null)
+        if (includeVersion && tool != null)
         {
-            try { version = (await Run(tool, TimeSpan.FromSeconds(20), "--version")).Output.Trim(); }
+            try
+            {
+                var stamp = File.GetLastWriteTimeUtc(tool);
+                lock (_versions)
+                    if (_versions.TryGetValue(tool, out var entry) && entry.Stamp == stamp) version = entry.Version;
+                if (version == null)
+                {
+                    version = (await Run(tool, TimeSpan.FromSeconds(20), "--version")).Output.Trim();
+                    if (version.Length > 0) lock (_versions) _versions[tool] = (stamp, version);
+                }
+            }
             catch { /* shown as "found, but it won't start" */ }
         }
         return new
@@ -196,18 +209,57 @@ sealed partial class YouTube : IDisposable
     }
 
     /// <summary>Finds the best audio YouTube offers for a song. Answers are reused until they expire.</summary>
-    public Task<YouTubeStream> Stream(string id, bool fresh)
+    public Task<YouTubeStream> Stream(string id, bool fresh, bool ahead, out bool cached)
     {
         if (!VideoId().IsMatch(id)) throw new ArgumentException("That isn't a YouTube song.");
-        if (!fresh && _streams.TryGetValue(id, out var known) &&
-            (!known.IsCompleted || (known.IsCompletedSuccessfully && known.Result.Expires > DateTimeOffset.UtcNow.AddMinutes(10))))
-            return known;
+        lock (_streamLock)
+        {
+            // A click supersedes older requests waiting for the cookie file.
+            // Never kill a process writing it.
+            if (!ahead)
+            {
+                foreach (var pair in _waiting.ToArray())
+                {
+                    if (pair.Key == id && !fresh) continue;
+                    _waiting.Remove(pair.Key);
+                    _streams.TryRemove(pair.Key, out _);
+                    pair.Value.Cancel();
+                }
+            }
+            if (!fresh && _streams.TryGetValue(id, out var known) &&
+                (!known.IsCompleted || (known.IsCompletedSuccessfully && known.Result.Expires > DateTimeOffset.UtcNow.AddMinutes(10))))
+            {
+                cached = true;
+                return known;
+            }
+            cached = false;
 
-        var task = Task.Run(() => FetchUpToDate(id));
-        _streams[id] = task;
-        // A failure isn't worth remembering: the next try may well work.
-        task.ContinueWith(_ => _streams.TryRemove(new KeyValuePair<string, Task<YouTubeStream>>(id, task)), TaskContinuationOptions.NotOnRanToCompletion);
-        return task;
+            // Keep in-flight requests shared. Evict the earliest expiring results first.
+            var completed = _streams.Where(x => x.Value.IsCompletedSuccessfully)
+                .OrderBy(x => x.Value.Result.Expires).ToArray();
+            foreach (var entry in completed)
+            {
+                if (_streams.Count < 64 && entry.Value.Result.Expires > DateTimeOffset.UtcNow.AddMinutes(10)) break;
+                _streams.TryRemove(entry);
+            }
+            var pending = new CancellationTokenSource();
+            _waiting[id] = pending;
+            var task = Task.Run(async () =>
+            {
+                try { return await FetchUpToDate(id, pending); }
+                finally
+                {
+                    lock (_streamLock)
+                    {
+                        if (_waiting.GetValueOrDefault(id) == pending) _waiting.Remove(id);
+                        pending.Dispose();
+                    }
+                }
+            });
+            _streams[id] = task;
+            task.ContinueWith(_ => _streams.TryRemove(new KeyValuePair<string, Task<YouTubeStream>>(id, task)), TaskContinuationOptions.NotOnRanToCompletion);
+            return task;
+        }
     }
 
     /// <summary>
@@ -215,17 +267,17 @@ sealed partial class YouTube : IDisposable
     /// at all. So when a song fails, Tint's own copy is compared with the latest release (at most
     /// every few hours), replaced if it is older, and the song asked for again.
     /// </summary>
-    async Task<YouTubeStream> FetchUpToDate(string id)
+    async Task<YouTubeStream> FetchUpToDate(string id, CancellationTokenSource pending)
     {
         var began = DateTime.UtcNow;
         try
         {
-            return await Fetch(id);
+            return await Fetch(id, pending);
         }
         catch (InvalidOperationException) when (Tool() == OwnTool)
         {
             if (!await Updated(began)) throw;
-            return await Fetch(id);
+            return await Fetch(id, pending);
         }
     }
 
@@ -266,7 +318,7 @@ sealed partial class YouTube : IDisposable
         }
     }
 
-    async Task<YouTubeStream> Fetch(string id)
+    async Task<YouTubeStream> Fetch(string id, CancellationTokenSource pending)
     {
         var tool = Tool() ?? throw new InvalidOperationException("YouTube songs need yt-dlp. Settings, under YouTube Music, can fetch it.");
         // "bestaudio" is the highest bitrate on offer, and Opus over AAC when they tie.
@@ -286,9 +338,14 @@ sealed partial class YouTube : IDisposable
 
         int code;
         string output, errors;
-        if (signedIn) await _cookieGate.WaitAsync();
+        if (signedIn) await _cookieGate.WaitAsync(pending.Token);
         try
         {
+            lock (_streamLock)
+            {
+                pending.Token.ThrowIfCancellationRequested();
+                if (_waiting.GetValueOrDefault(id) == pending) _waiting.Remove(id);
+            }
             if (signedIn) await FreshCookies();
             (code, output, errors) = await Run(tool, TimeSpan.FromSeconds(signedIn ? 90 : 60), arguments.ToArray());
         }

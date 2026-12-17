@@ -1,6 +1,7 @@
 // Spotify: native Premium playback via the official Web Playback SDK + Web API (OAuth 2.0 PKCE),
 // plus public link lookup so pasted Spotify links work both signed in (native) and signed out (matched).
 
+import { sdkEvent } from './diagnostics.js';
 import { get, post } from './api.js';
 import * as apple from './apple.js';
 import * as youtube from './youtube.js';
@@ -21,7 +22,15 @@ export const isSignedIn = () => !!status?.signedIn && !!prefs.spotify?.enabled;
 export const isReady = () => isSignedIn();
 export const songLink = (track) => (track?.spotifyId ? `https://open.spotify.com/track/${encodeURIComponent(track.spotifyId)}` : null);
 
-export async function init() {
+let checking;
+export const settled = () => checking;
+export function init() {
+  const pending = checkStatus();
+  checking = pending;
+  return pending.finally(() => { if (checking === pending) checking = null; });
+}
+
+async function checkStatus() {
   const was = !!status?.signedIn;
   try {
     status = await get('/api/spotify/status');
@@ -55,20 +64,23 @@ export async function getToken(fresh = false) {
   return res.token;
 }
 
-async function api(path, { method = 'GET', body = null, retry = true } = {}) {
-  const token = await getToken(false);
+const timed = (timing, key, work) => timing ? timing.measure(key, work) : work();
+
+async function api(path, { method = 'GET', body = null, retry = true, timing, token, valid } = {}) {
+  token ??= await timed(timing, 'authMs', () => getToken(false));
+  if (valid && !valid()) return;
   const url = path.startsWith('http') ? path : API + path;
-  const res = await fetch(url, {
+  const res = await timed(timing, 'requestMs', () => fetch(url, {
     method,
     headers: {
       Authorization: `Bearer ${token}`,
       ...(body ? { 'Content-Type': 'application/json' } : {}),
     },
     body: body ? JSON.stringify(body) : undefined,
-  });
+  }));
   if (res.status === 401 && retry) {
-    await getToken(true);
-    return api(path, { method, body, retry: false });
+    const renewed = await timed(timing, 'authMs', () => getToken(true));
+    return api(path, { method, body, retry: false, timing, token: renewed, valid });
   }
   if (res.status === 204) return null;
   const text = await res.text();
@@ -97,6 +109,11 @@ const playbackListeners = new Set();
 export const onPlayback = (fn) => { playbackListeners.add(fn); return () => playbackListeners.delete(fn); };
 const emitPlayback = (ev) => playbackListeners.forEach((fn) => fn(ev));
 
+// Loading the script alone leaves the active Spotify Connect device untouched.
+export function warm() {
+  if (isReady()) loadSdk().catch(() => {});
+}
+
 function loadSdk() {
   if (window.Spotify?.Player) return Promise.resolve();
   if (sdkPromise) return sdkPromise;
@@ -121,15 +138,14 @@ export function disconnectPlayer() {
   connectPromise = null;
 }
 
-export function connectPlayer() {
+export function connectPlayer(timing, authorization) {
   if (deviceId && sdkPlayer) return Promise.resolve(deviceId);
   if (connectPromise) return connectPromise;
   connectPromise = (async () => {
-    await loadSdk();
-    const token = await getToken(false);
+    const [token] = await Promise.all([authorization || getToken(false), timed(timing, 'sdkLoadMs', loadSdk)]);
     if (!token) throw new Error('Sign in to Spotify in Settings first.');
 
-    return await new Promise((resolve, reject) => {
+    return timed(timing, 'connectMs', () => new Promise((resolve, reject) => {
       let settled = false;
       const done = (ok, val) => {
         if (settled) return;
@@ -142,60 +158,71 @@ export function connectPlayer() {
 
       const p = new window.Spotify.Player({
         name: 'Tint',
-        getOAuthToken: (cb) => { getToken(false).then(cb, () => cb('')); },
+        getOAuthToken: (cb) => { if (!settled) cb(token); else getToken(false).then(cb, () => cb('')); },
         volume: lastVolume,
       });
 
       p.addListener('ready', ({ device_id }) => {
+        sdkEvent('device-ready');
         deviceId = device_id;
         sdkPlayer = p;
         done(true, device_id);
       });
       p.addListener('not_ready', () => {
+        if (p !== sdkPlayer) return;
+        sdkEvent('device-offline');
         deviceId = null;
         connectPromise = null;
       });
       p.addListener('initialization_error', ({ message }) => done(false, new Error(`Spotify player error: ${message}`)));
       p.addListener('authentication_error', ({ message }) => done(false, new Error(`Spotify sign-in expired (${message}). Sign in again in Settings.`)));
       p.addListener('account_error', ({ message }) => done(false, new Error(message || 'Spotify playback requires Spotify Premium.')));
-      p.addListener('playback_error', ({ message }) => emitPlayback({ type: 'error', message }));
+      p.addListener('playback_error', ({ message }) => {
+        if (p !== sdkPlayer) return;
+        sdkEvent(/decode|codec/i.test(message) ? 'decoder-error' : /network|fetch/i.test(message) ? 'network-error' : 'playback-error');
+        emitPlayback({ type: 'error', message });
+      });
       p.addListener('player_state_changed', (s) => {
-        if (!s) return;
+        if (!s || p !== sdkPlayer) return;
+        if (s.loading) sdkEvent('loading');
         emitPlayback({ type: 'state', state: s });
       });
 
       p.connect().then((ok) => {
         if (!ok) done(false, new Error("Couldn't connect to Spotify's web player."));
-      });
-    });
+      }, e => done(false, e));
+    }));
   })();
-  return connectPromise;
+  const attempt = connectPromise;
+  attempt.catch(() => { if (connectPromise === attempt) connectPromise = null; });
+  return attempt;
 }
 
-/** Plays a song on Tint's own Spotify device, from `seconds` in. */
-export async function playTrack(spotifyId, seconds = 0) {
-  const body = { uris: [`spotify:track:${spotifyId}`], ...(seconds > 0.5 ? { position_ms: Math.round(seconds * 1000) } : {}) };
-  const dev = await connectPlayer();
+// Resolve the device and token during the outgoing fade. Only the current
+// selection may issue a play command, including after a reconnect or 401.
+export async function preparePlayback(timing) {
+  const auth = timed(timing, 'authMs', () => getToken(false));
+  const [device, token] = await Promise.all([connectPlayer(timing, auth), auth]);
+  return { device, token };
+}
+
+export async function playTrack(ids, from, prepared, timing, valid) {
+  const play = ({ device, token }) => {
+    if (!valid()) return;
+    const seconds = from ? Math.max(0, from()) : 0;
+    const body = { uris: ids.map(id => 'spotify:track:' + id), ...(seconds > 0.5 ? { position_ms: Math.round(seconds * 1000) } : {}) };
+    return api('/me/player/play?device_id=' + encodeURIComponent(device), { method: 'PUT', body, token, timing, valid });
+  };
   try {
-    await api(`/me/player/play?device_id=${encodeURIComponent(dev)}`, {
-      method: 'PUT',
-      body,
-    });
+    await play(prepared);
   } catch (e) {
-    // Device may have dropped; reconnect once and retry.
-    if (e?.status === 404) {
-      disconnectPlayer();
-      const freshDev = await connectPlayer();
-      await api(`/me/player/play?device_id=${encodeURIComponent(freshDev)}`, {
-        method: 'PUT',
-        body,
-      });
-    } else {
-      throw e;
-    }
+    if (e?.status !== 404 || !valid()) throw e;
+    disconnectPlayer();
+    await play(await preparePlayback(timing));
   }
 }
 
+export const nextNative = () => sdkPlayer.nextTrack();
 export const pausePlayback = () => sdkPlayer?.pause?.().catch(() => {});
 export const resumePlayback = () => sdkPlayer?.resume?.().catch(() => {});
 export const seekPlayback = (seconds) => sdkPlayer?.seek?.(Math.max(0, Math.round(seconds * 1000))).catch(() => {});
@@ -607,7 +634,7 @@ export async function isrcOf(spotifyId) {
   return t?.external_ids?.isrc || null;
 }
 
-export async function findSong(target) {
+export async function findSong(target, { strict = false } = {}) {
   if (!isSignedIn() || !target?.title) return null;
   // A recording has the same ISRC on every service that lists it, so that is asked first.
   if (target.isrc) {
@@ -616,7 +643,7 @@ export async function findSong(target) {
     if (same.length) return bestMatch(target, same) || same[0];
   }
   const q = `${target.title} ${target.artist || ''}`.trim();
-  const res = await search(q).catch(() => null);
+  const res = strict ? await search(q) : await search(q).catch(() => null);
   return res?.songs?.length ? bestMatch(target, res.songs) : null;
 }
 

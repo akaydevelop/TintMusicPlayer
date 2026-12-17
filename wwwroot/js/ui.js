@@ -342,12 +342,12 @@ export function showMenu(x, y, items) {
 }
 
 /** Shows any panel the way a menu is shown: at a point, and gone on a click elsewhere or Escape. */
-export function showPopover(x, y, panel, { onClose = null, anchor = null, align = 'left' } = {}) {
+export function showPopover(x, y, panel, { onClose = null, anchor = null, align = 'left', host = document.body } = {}) {
   closeMenu();
   panel.classList.add('menu');
   panel.classList.remove('is-closing');
   panel.inert = false;
-  document.body.append(panel);
+  host.append(panel);
   const w = panel.offsetWidth, height = panel.offsetHeight;
   let left = align === 'right' && anchor ? anchor.right - w : x;
   let originX = align === 'right' ? '100%' : '0%';
@@ -517,4 +517,83 @@ export class VirtualGrid {
     this.scroller.removeEventListener('scroll', this.onScroll);
     this.sizes.disconnect();
   }
+}
+
+export function select(label, options, value, onPick) {
+  const current = options.find(([id]) => id === value) || options[0] || ['', ''];
+  let open = false;
+  const btn = h('button', {
+    type: 'button',
+    class: 'select-btn',
+    'aria-label': `${label}: ${current[1]}`,
+    'aria-haspopup': 'listbox',
+    'aria-expanded': 'false',
+  },
+    h('span', { class: 'select-label' }, current[1]),
+    h('span', { class: 'select-chev', icon: 'chevronDown' }));
+
+  function toggle() {
+    if (open) { closeMenu(); return; }
+    open = true;
+    btn.classList.add('is-open');
+    btn.setAttribute('aria-expanded', 'true');
+    const r = btn.getBoundingClientRect();
+    const list = h('div', { class: 'select-menu', role: 'listbox', 'aria-label': label },
+      options.map(([id, text, disabled]) => {
+        const active = id === value;
+        return h('button', {
+          type: 'button',
+          role: 'option', disabled: !!disabled,
+          class: 'select-opt' + (active ? ' is-active' : ''),
+          'aria-selected': String(active),
+          onclick: () => {
+            closeMenu();
+            if (id !== value) {
+              value = id;
+              btn.querySelector('.select-label').textContent = text;
+              btn.setAttribute('aria-label', label + ': ' + text);
+              onPick(id);
+            }
+            btn.focus({ preventScroll: true });
+          },
+        },
+          h('span', { class: 'select-opt-mark', icon: active ? 'check' : null }),
+          h('span', { class: 'select-opt-text' }, text));
+      }));
+    list.style.minWidth = Math.max(168, Math.round(r.width)) + 'px';
+    list.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' || e.key === 'Tab') {
+        if (e.key === 'Escape') e.preventDefault();
+        closeMenu();
+        btn.focus({ preventScroll: true });
+        return;
+      }
+      if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+      const opts = [...list.querySelectorAll('.select-opt:not(:disabled)')];
+      if (!opts.length) return;
+      e.preventDefault();
+      const at = opts.indexOf(document.activeElement);
+      const next = e.key === 'Home' ? 0 : e.key === 'End' ? opts.length - 1
+        : (at + (e.key === 'ArrowDown' ? 1 : -1) + opts.length) % opts.length;
+      opts[next].focus();
+    });
+    const alignRight = r.left + Math.max(168, r.width) > window.innerWidth - 16;
+    showPopover(r.left, r.bottom + 6, list, {
+      host: btn.closest('dialog') || document.body,
+      anchor: r,
+      align: alignRight ? 'right' : 'left',
+      onClose: () => {
+        open = false;
+        btn.classList.remove('is-open');
+        btn.setAttribute('aria-expanded', 'false');
+      },
+    });
+    (list.querySelector('.select-opt.is-active') || list.querySelector('.select-opt'))?.focus();
+  }
+
+  btn.addEventListener('click', toggle);
+  btn.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); if (!open) toggle(); }
+  });
+  return h('div', { class: 'select' }, btn);
 }

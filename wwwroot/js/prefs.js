@@ -14,6 +14,7 @@ export const prefs = {
   youtubePlayer: 'page', // page | ytdlp
   spotify: { enabled: false, clientId: '', signedIn: false },
   pauseFadeMs: 150,  // how long playing and pausing fade in and out
+  shortSkip: true,
   crossfadeMs: 800,  // how long a skipped song fades into the next
   cacheKeepDays: 30, // page copies unused this long are forgotten (0 = never)
   mainService: '',   // apple | youtube | spotify | pc: where songs from elsewhere are looked for first

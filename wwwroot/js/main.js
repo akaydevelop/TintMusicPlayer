@@ -456,7 +456,7 @@ async function boot() {
   initSystem();
   together.initTogether();
   player.restore();
-  await themeNow();
+  themeNow().catch(() => {});
 
   library.onChange(() => refresh('local'));
   prefs.onChange(() => refresh('prefs'));
@@ -470,10 +470,20 @@ async function boot() {
   likes.onChange(() => refresh('collection'));
   player.on((kind) => { if (kind === 'track') refresh('track'); });
 
-  await Promise.all([library.start(), youtube.init(), spotify.init(), collection.load()]);
+  const services = Promise.all([youtube.init({ quick: true }).then(() => {
+    if (prefs.prefs.mainService === 'youtube' || player.current()?.source === 'youtube') youtube.warm();
+  }), spotify.init().then(() => {
+    if (prefs.prefs.mainService === 'spotify') spotify.warm();
+  })]);
+  await Promise.all([library.start(), collection.load()]);
   // A first start opens on the welcome, which asks where the music comes from.
   if (!prefs.prefs.welcomed) history.replaceState(null, '', '#/welcome');
   show();
+  performance.mark('tint-view');
+  apple.init().then(() => likes.warm());
+  update.init();
+  await services;
+  likes.warm();
 
   // Receive links opened from other apps (via tint://, spotify:, music:, or CLI handoff).
   window.chrome?.webview?.addEventListener('message', ({ data }) => {
@@ -484,11 +494,6 @@ async function boot() {
   });
   window.addEventListener('focus', () => checkPendingLink());
   checkPendingLink();
-
-  // Apple's player loads after the local library is already on screen; warm merged Liked songs too.
-  apple.init().then(() => likes.warm());
-  likes.warm();
-  update.init();
 }
 
 // A handle for poking at the app from DevTools.

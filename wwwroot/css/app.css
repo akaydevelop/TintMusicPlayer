@@ -1020,7 +1020,7 @@ input, textarea, select { font: inherit; color: inherit; }
 .detail-by { display: inline-block; font-size: 16px; font-weight: 600; color: var(--accent); }
 a.detail-by:hover { text-decoration: underline; text-underline-offset: 3px; }
 .detail-desc { max-width: 68ch; margin-top: 8px; color: var(--dim); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
-.detail-actions { display: flex; align-items: center; gap: 10px; margin-top: 18px; }
+.detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
 .disc { margin-top: 22px; }
 
 /* An artist is shown in a circle, on its page and on cards. */
@@ -2191,3 +2191,39 @@ body.is-following :is(.q-remove, #b-clear) { display: none; }
 
 /* In an open Jam, a guest's controls steer for everyone, so they aren't dimmed. */
 body.is-following.jam-open :is(#b-prev, #b-next, #seek) { opacity: 1; }
+
+/* Keep media and Jam clocks running while decorative animations sleep. */
+.is-background :is(.bd-layer, .eq i, .play-btn.is-loading, .lib-busy svg, .set-nav-icon svg, .match-progress-bar span) {
+  animation-play-state: paused;
+}
+.convert {
+  margin: auto; width: min(560px, 92vw); max-height: 88vh; padding: 24px;
+  background: var(--deep); color: var(--ink); border: 1px solid var(--line);
+  border-radius: 20px; box-shadow: 0 20px 80px #0006;
+}
+.convert::backdrop { background: #0008; backdrop-filter: blur(9px); }
+.convert h2 { font-size: 22px; }
+.convert p { margin: 8px 0 18px; color: var(--dim); }
+.convert-body, .convert label { display: grid; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.convert input {
+  min-width: 0; width: 100%; border-radius: 10px; padding: 10px 12px;
+  color: var(--ink); background: var(--raise); border: 1px solid var(--line); font: inherit;
+}
+.convert progress { width: 100%; accent-color: var(--accent); }
+.convert ol { max-height: 40vh; overflow: auto; padding-left: 28px; user-select: text; }
+.convert li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.convert small { display: block; color: var(--dim); }
+.convert .skip { color: var(--accent); }
+.convert-actions { margin-top: 20px; display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; }
+
+.convert-field { display: grid; gap: 10px; }
+.convert .select-btn { width: 100%; justify-content: space-between; }
+.convert .select-opt:disabled { opacity: .5; cursor: default; }
+.convert-row, .convert-result { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+.convert-row > :first-child { min-width: 0; }
+.convert-row .text-btn { flex: none; }
+.convert-results { max-height: 40vh; overflow: auto; }
+.convert-result { width: 100%; padding: 8px; text-align: left; border-radius: 9px; }
+.convert-result:hover, .convert-result:focus-visible { background: var(--hover); }
+.convert-result .cover { width: 42px; height: 42px; flex: none; }
+.convert-result > span:nth-child(2) { flex: 1; min-width: 0; }

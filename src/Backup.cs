@@ -12,6 +12,8 @@ static class Backup
 {
     const string Prefix = "Tint backup";
 
+    const string DiagnosticsPrefix = "Tint diagnostics";
+
     static string Folder
     {
         get
@@ -22,12 +24,12 @@ static class Backup
     }
 
     /// <summary>Writes the backup and returns its path, or null when there was nothing to write or it failed.</summary>
-    public static string? Write(JsonNode? body)
+    public static string? Write(JsonNode? body, bool diagnostics = false)
     {
         if (body is not JsonObject o) return null;
         try
         {
-            var name = $"{Prefix} {DateTime.Now:yyyy-MM-dd}";
+            var name = diagnostics ? $"{DiagnosticsPrefix} {DateTime.Now:yyyy-MM-dd HH-mm-ss}" : $"{Prefix} {DateTime.Now:yyyy-MM-dd}";
             var path = Path.Combine(Folder, name + ".json");
             for (int n = 2; File.Exists(path); n++) path = Path.Combine(Folder, $"{name} ({n}).json");
             File.WriteAllText(path, o.ToJsonString(new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
@@ -39,14 +41,15 @@ static class Backup
         }
     }
 
-    /// <summary>Shows a backup in its folder. Only Tint's own backups in Downloads are shown.</summary>
+    /// <summary>Shows a backup in its folder. Only Tint's own exports in Downloads are shown.</summary>
     public static void Show(string path)
     {
         try
         {
             var full = Path.GetFullPath(path);
             if (!string.Equals(Path.GetDirectoryName(full), Folder, StringComparison.OrdinalIgnoreCase)
-                || !Path.GetFileName(full).StartsWith(Prefix, StringComparison.Ordinal)
+                || !(Path.GetFileName(full).StartsWith(Prefix, StringComparison.Ordinal)
+                    || Path.GetFileName(full).StartsWith(DiagnosticsPrefix, StringComparison.Ordinal))
                 || !full.EndsWith(".json", StringComparison.OrdinalIgnoreCase)
                 || !File.Exists(full)) return;
             if (OperatingSystem.IsWindows()) Process.Start("explorer.exe", $"/select,\"{full}\"");

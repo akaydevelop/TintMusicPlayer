@@ -15,6 +15,7 @@
 // guest works out how far its clock is from the host's (by pinging it, as NTP does), so it knows
 // where the host is right now, and jumps there when it has drifted more than a moment away.
 
+import * as diagnostics from './diagnostics.js';
 import * as player from './player.js';
 import * as apple from './apple.js';
 import * as youtube from './youtube.js';
@@ -177,10 +178,16 @@ function fromWire(w) {
 }
 
 /** What the queue shows for one of the host's songs still to come (never played as it is). */
-const placeholder = (w) => ({
-  id: 'together:' + w.key, source: 'together', title: w.title, artist: w.artist, album: w.album,
-  duration: w.duration, art: w.art, explicit: w.explicit, by: w.by,
-});
+function placeholder(w, index) {
+  const item = {
+    id: 'together:' + w.key, source: 'together', title: w.title, artist: w.artist, album: w.album,
+    duration: w.duration, art: w.art, explicit: w.explicit, by: w.by,
+  };
+  if (index < 2) resolve(w).then(result => {
+    if (result && session.role === 'guest') player.predict(item, result.track);
+  });
+  return item;
+}
 
 // The host's songs carry their ISRC when the service said it. Songs saved before Tint kept it (or
 // added from somewhere that leaves it out) are asked about, since it is what finds the same
@@ -190,7 +197,12 @@ function withIsrc(track) {
   if (!track || track.isrc || !['apple', 'spotify'].includes(track.source)) return Promise.resolve();
   if (!isrcAsked.has(track.id)) {
     const ask = track.source === 'apple' ? apple.isrcOf(track.appleId) : spotify.isrcOf(track.spotifyId);
-    isrcAsked.set(track.id, ask.catch(() => null).then((isrc) => { if (isrc) track.isrc = isrc; }));
+    if (isrcAsked.size >= 256) isrcAsked.delete(isrcAsked.keys().next().value);
+    const pending = ask.catch(() => null).then(isrc => {
+      if (isrc) track.isrc = isrc;
+      else if (isrcAsked.get(track.id) === pending) isrcAsked.delete(track.id);
+    });
+    isrcAsked.set(track.id, pending);
   }
   return isrcAsked.get(track.id);
 }
@@ -200,8 +212,19 @@ const found = new Map(); // a song's description -> Promise of { track, via, ser
 /** How this PC can play a song described on the wire (see the top of this file), or null. */
 function resolve(w) {
   const key = [w.from, w.apple, w.youtube, w.spotify, w.isrc, w.title, w.artist, w.duration].join('\u0001');
-  if (!found.has(key)) found.set(key, look(w).catch(() => null));
-  return found.get(key);
+  let entry = found.get(key);
+  if (entry && entry.until > performance.now()) {
+    found.delete(key);
+    found.set(key, entry);
+    return entry.promise;
+  }
+  if (found.size >= 256) found.delete(found.keys().next().value);
+  entry = { until: Infinity, promise: look(w).catch(() => null).then(result => {
+    if (!result) entry.until = performance.now() + 30000;
+    return result;
+  }) };
+  found.set(key, entry);
+  return entry.promise;
 }
 
 async function look(w) {
@@ -257,6 +280,7 @@ function reset() {
   room?.close();
   room = null;
   found.clear();
+  isrcAsked.clear();
   samples = [];
   offset = 0;
   sameSpotify = false;
@@ -699,6 +723,7 @@ function keepInStep() {
   const duration = state.duration || track.duration || 0;
   if (duration && target > duration - 2) return; // the song is ending anyway
   const behind = target - position();
+  diagnostics.offset(behind);
   // How far the last start or jump landed from where it aimed teaches the next one.
   if (learning?.source === track.source) {
     const { kind } = learning;

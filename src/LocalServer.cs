@@ -340,6 +340,10 @@ sealed class LocalServer : IDisposable
                     return;
                 }
 
+            case "export-diagnostics" when post:
+                await WriteJson(res, new { path = Backup.Write(body, diagnostics: true) });
+                return;
+
             case "export" when post:
                 await WriteJson(res, new { path = Backup.Write(body) });
                 return;
@@ -425,7 +429,7 @@ sealed class LocalServer : IDisposable
                 }
 
             case "youtube/status":
-                await WriteJson(res, await _youtube.Status());
+                await WriteJson(res, await _youtube.Status(req.QueryString["quick"] != "1"));
                 return;
 
             case "youtube/install" when post:
@@ -473,8 +477,9 @@ sealed class LocalServer : IDisposable
             case "youtube/stream":
                 try
                 {
-                    var stream = await _youtube.Stream(req.QueryString["id"] ?? "", fresh: req.QueryString["fresh"] == "1");
-                    await WriteJson(res, new { url = stream.Url, format = stream.Format, codec = stream.Codec, kbps = Math.Round(stream.Kbps) });
+                    var stream = await _youtube.Stream(req.QueryString["id"] ?? "", req.QueryString["fresh"] == "1",
+                        req.QueryString["ahead"] == "1", out var cached);
+                    await WriteJson(res, new { cached, url = stream.Url, format = stream.Format, codec = stream.Codec, kbps = Math.Round(stream.Kbps) });
                 }
                 catch (Exception ex)
                 {
@@ -716,6 +721,7 @@ sealed class LocalServer : IDisposable
             signedIn = _spotify.IsSignedIn,
         },
         pauseFadeMs = _settings.PauseFadeMs,
+        shortSkip = _settings.ShortSkip,
         crossfadeMs = _settings.CrossfadeMs,
         cacheKeepDays = _settings.CacheKeepDays,
         mainService = _settings.MainService,
@@ -815,6 +821,7 @@ sealed class LocalServer : IDisposable
         }
         if (o["forgetSpotify"] is JsonValue forgetSp && forgetSp.GetValue<bool>()) _spotify.Forget();
         if (o["pauseFadeMs"] is JsonValue pauseFade) _settings.PauseFadeMs = Math.Clamp(pauseFade.GetValue<int>(), 0, 1000);
+        if (o["shortSkip"] is JsonValue instant) _settings.ShortSkip = instant.GetValue<bool>();
         if (o["crossfadeMs"] is JsonValue crossfade) _settings.CrossfadeMs = Math.Clamp(crossfade.GetValue<int>(), 0, 5000);
         if (o["cacheKeepDays"] is JsonValue keepDays)
         {

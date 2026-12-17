@@ -54,11 +54,24 @@ export const onChange = (fn) => { listeners.add(fn); return () => listeners.dele
 
 const changed = () => listeners.forEach((fn) => fn());
 
-export async function init() {
+let checking;
+export const settled = () => checking;
+export function init({ quick = false } = {}) {
+  const pending = checkStatus(quick);
+  checking = pending;
+  return pending.finally(() => { if (checking === pending) checking = null; });
+}
+
+let revision = 0;
+async function checkStatus(quick) {
+  const request = ++revision;
   const was = !!status?.signedIn;
   try {
-    status = await get('/api/youtube/status');
+    const result = await get('/api/youtube/status' + (quick ? '?quick=1' : ''));
+    if (request !== revision) return;
+    status = { ...result, versionPending: quick && !!result.tool };
   } catch {
+    if (request !== revision) return;
     status = null;
   }
   // A different sign-in, or none, means a different library.
@@ -134,12 +147,12 @@ export function forgetPage() {
 
 /** Opens the page ahead of the first song, when a page of YouTube music is being looked at. */
 export function warm() {
-  if (isSignedIn() && prefs.youtubePlayer !== 'ytdlp' && !(getsAdverts() && status?.tool)) openPage();
+  if (isSignedIn() && !isExpired() && prefs.youtubePlayer !== 'ytdlp' && !(getsAdverts() && status?.tool)) openPage();
 }
 
 /** Where a song's audio is right now: { url, codec, kbps }. The address stops working after a few hours. */
-export async function stream(id, { fresh = false } = {}) {
-  const res = await get(`/api/youtube/stream?id=${encodeURIComponent(id)}${fresh ? '&fresh=1' : ''}`);
+export async function stream(id, { fresh = false, ahead = false } = {}) {
+  const res = await get(`/api/youtube/stream?id=${encodeURIComponent(id)}${fresh ? '&fresh=1' : ''}${ahead ? '&ahead=1' : ''}`);
   // `refused` marks YouTube turning the whole connection away, not just this one song.
   if (res.error) throw Object.assign(new Error(res.error), { refused: !!res.refused });
   return res;
