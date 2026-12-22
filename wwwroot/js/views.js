@@ -1450,9 +1450,56 @@ function connectPrompt(title) {
     linkButton('Set up Apple Music', '#/settings', 'primary'));
 }
 
+function importPlaylistLink(event) {
+  const anchor = event.currentTarget.getBoundingClientRect();
+  const input = h('input', { class: 'tag-find', type: 'text', placeholder: 'Paste a playlist link', 'aria-label': 'Playlist link', spellcheck: false });
+  const hint = h('p', { class: 'quiet tag-panel-hint', role: 'status' }, 'Spotify, YouTube Music or Apple Music. Saves a copy in Tint.');
+  const submit = h('button', { class: 'btn primary pl-create-btn', type: 'submit' }, 'Import');
+  const panel = h('form', { class: 'tag-panel pl-panel', onsubmit: async e => {
+    e.preventDefault();
+    if (submit.disabled) return;
+    const text = input.value.trim();
+    const sp = spotify.linkIn(text);
+    const yt = youtube.playlistIn(text);
+    let url;
+    try { url = new URL(text); } catch { /* Spotify URIs are also accepted. */ }
+    const ap = url?.hostname === 'music.apple.com' && url.pathname.includes('/playlist/')
+      && url.pathname.split('/').find(s => /^pl\.[\w.-]+$/.test(s));
+    const [service, id, prefix] = sp?.kind === 'playlist' ? [spotify, sp.id, 's']
+      : yt ? [youtube, yt, 'y'] : ap ? [apple, ap, 'a'] : [];
+    if (!service) { hint.textContent = 'Paste a full playlist URL from a supported service.'; return; }
+    const href = '#/playlist/' + prefix + '/' + encodeURIComponent(id);
+    if (collection.find(href)?.tracks?.length) {
+      closeMenu();
+      location.hash = href;
+      toast('Already saved. Use Refresh to update this playlist.');
+      return;
+    }
+    submit.disabled = input.disabled = true;
+    hint.textContent = 'Reading playlist…';
+    try {
+      const list = await service.playlist(id);
+      if (!panel.isConnected || panel.inert) return;
+      if (!list.tracks?.length) throw new Error('No songs available. The playlist may be empty or restricted.');
+      collection.save({ ...list, href });
+      closeMenu();
+      location.hash = href;
+      const count = list.tracks.length;
+      toast(list.total > count ? `Saved ${count} of ${list.total} songs available to Tint.` : `Saved ${plural(count, 'song')} in Tint.`);
+    } catch (error) {
+      hint.textContent = error.message || 'Could not read this playlist.';
+    } finally {
+      submit.disabled = input.disabled = false;
+    }
+  } }, h('div', { class: 'tag-panel-title' }, 'Import playlist'), input, hint, submit);
+  showPopover(anchor.right - 312, anchor.bottom + 6, panel, { anchor });
+  input.focus();
+}
+
 function playlistsView() {
   const el = h('section', { class: 'page' });
   function draw() {
+    const importBtn = h('button', { class: 'btn', onclick: importPlaylistLink }, 'Import link');
     const openNewPlaylist = (e) => {
       const r = e.currentTarget.getBoundingClientRect();
       playlistPanel(r.right - 312, r.bottom + 6, null, { anchor: r });
@@ -1468,7 +1515,7 @@ function playlistsView() {
     if (!parts.length && !saved.length) {
       const newPlaylistBtn = h('button', { class: 'btn', onclick: openNewPlaylist },
         h('span', { class: 'btn-icon', icon: 'plus' }), 'New playlist');
-      fill(el, pageHead('Playlists', null, newPlaylistBtn), connectPrompt('Your playlists live in Apple Music, YouTube Music and Spotify'),
+      fill(el, pageHead('Playlists', null, importBtn, newPlaylistBtn), connectPrompt('Your playlists live in Apple Music, YouTube Music and Spotify'),
         h('p', { class: 'quiet' }, 'Or make a playlist in Tint above, like any song, or paste a YouTube or Spotify playlist link in the search box.'));
       return;
     }
@@ -1516,7 +1563,7 @@ function playlistsView() {
     }, h('span', { class: 'btn-icon', icon: 'plus' }), 'New playlist');
     fill(el,
       pageHead('Playlists', libraryLine(plural(items.length, 'playlist'), partsById),
-        !showFilterBar && newPlaylistBtn,
+        importBtn, !showFilterBar && newPlaylistBtn,
         choices.length > 2 && segmented('Show playlists from', choices, source, (v) => { memory.playlistSource = v; draw(); }, { iconsOnly: true })),
       showFilterBar ? tagFilter(allTags, tagWanted, (id) => { memory.playlistTag = id; draw(); }, newPlaylistBtn) : null,
       body);

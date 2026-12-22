@@ -8,7 +8,13 @@ export function shuffled(list) {
 }
 
 // Shared by the deck and Jam. The player owns engine transitions and persistence.
-export function queueControls({ state, order, guarded, current, emit, save, playList }) {
+export function queueControls({ state, order, guarded, current, emit, save, playList, arrangeUpcoming }) {
+  function queueChanged() {
+    // Apply the Jam order before the deck, preloader and guests see the edit.
+    arrangeUpcoming?.();
+    emit('queue');
+  }
+
   function playNext(tracks) {
     if (guarded('playNext', tracks)) return;
     tracks = tracks.filter((t) => t.playable !== false);
@@ -16,7 +22,7 @@ export function queueControls({ state, order, guarded, current, emit, save, play
     if (!state.queue.length) return playList(tracks, 0);
     state.queue.splice(state.index + 1, 0, ...tracks);
     order.original?.push(...tracks);
-    emit('queue');
+    queueChanged();
     save();
   }
 
@@ -27,7 +33,7 @@ export function queueControls({ state, order, guarded, current, emit, save, play
     if (!state.queue.length) return playList(tracks, 0);
     state.queue.push(...tracks);
     order.original?.push(...tracks);
-    emit('queue');
+    queueChanged();
     save();
   }
 
@@ -40,7 +46,7 @@ export function queueControls({ state, order, guarded, current, emit, save, play
       if (at >= 0) order.original.splice(at, 1);
     }
     if (index < state.index) state.index--;
-    emit('queue');
+    queueChanged();
     save();
   }
 
@@ -50,7 +56,7 @@ export function queueControls({ state, order, guarded, current, emit, save, play
     const kept = state.queue.slice(0, state.index + 1);
     if (order.original) order.original = order.original.filter((t) => kept.includes(t));
     state.queue = kept;
-    emit('queue');
+    queueChanged();
     save();
   }
 
@@ -68,7 +74,7 @@ export function queueControls({ state, order, guarded, current, emit, save, play
         state.index = Math.max(0, state.queue.indexOf(now));
         order.original = null;
       }
-      emit('queue');
+      queueChanged();
     }
     emit('modes');
     save();
@@ -85,7 +91,7 @@ export function queueControls({ state, order, guarded, current, emit, save, play
   function replaceUpcoming(tracks) {
     state.queue = [...state.queue.slice(0, state.index + 1), ...tracks];
     order.original = null;
-    emit('queue');
+    queueChanged();
     save();
   }
 

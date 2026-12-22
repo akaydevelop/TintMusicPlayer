@@ -527,7 +527,13 @@ export async function album(id) {
 }
 
 export async function playlist(id) {
-  const data = await api(`/playlists/${encodeURIComponent(id)}`);
+  let data = {};
+  if (isSignedIn()) {
+    try { data = await api(`/playlists/${encodeURIComponent(id)}`); }
+    catch (e) {
+      if (![403, 404].includes(e.status)) throw e;
+    }
+  }
   // 2026 Spotify Web API renamed `tracks` -> `items` and nested `entry.track` -> `entry.item`.
   const container = data.items || data.tracks;
   let rows = Array.isArray(container?.items) ? container.items.slice() : [];
@@ -541,6 +547,8 @@ export async function playlist(id) {
   if (!tracks.length) {
     const embed = await lookUp({ kind: 'playlist', id }).catch(() => null);
     if (embed?.songs?.length) {
+      data.name ||= embed.title;
+      data.owner ||= { display_name: embed.artist };
       tracks = embed.songs.filter((s) => s.spotifyId).map((s, idx) => ({
         id: 's:' + s.spotifyId,
         source: 'spotify',
@@ -558,9 +566,11 @@ export async function playlist(id) {
     }
   }
 
+  if (!tracks.length && (!data.id || !container || container.total > 0)) throw new Error("Spotify didn't share this playlist. Personalized Match playlists may only open in Spotify.");
   return {
-    id: data.id,
+    id: data.id || id,
     source: 'spotify',
+    total: container?.total,
     title: data.name || 'Untitled playlist',
     artist: data.owner?.display_name || 'Spotify',
     description: (data.description || '').replace(/<[^>]+>/g, ''),

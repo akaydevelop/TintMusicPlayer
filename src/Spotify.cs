@@ -246,7 +246,13 @@ sealed partial class Spotify
             if (json == null) return;
             _userId = Text(json["id"]);
             _userName = Text(json["display_name"]) ?? _userId;
-            _premium = string.Equals(Text(json["product"]), "premium", StringComparison.OrdinalIgnoreCase);
+            // An omitted plan is unknown. Let the playback SDK decide in that case.
+            _premium = Text(json["product"])?.Trim().ToLowerInvariant() switch
+            {
+                "premium" => true,
+                "free" or "open" => false,
+                _ => null
+            };
         }
         catch
         {

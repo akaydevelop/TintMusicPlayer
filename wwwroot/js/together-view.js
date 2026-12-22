@@ -1,3 +1,5 @@
+import * as likes from './likes.js';
+import * as collection from './collection.js';
 // The Music Together page: start or join a session, see who is listening, and how this PC is
 // playing the song (the same one, a file here, or the same recording on another service).
 
@@ -117,6 +119,32 @@ export function togetherView({ params } = {}) {
       how && h('p', { class: 'quiet tg-empty' }, how)));
   }
 
+  function matchSection() {
+    const { names, shared, busy } = together.matchStatus();
+    async function share() {
+      try {
+        await together.sharePicks(shared ? [] : likes.merged().tracks);
+        toast('Picks sent to the Jam.');
+      } catch (e) { toast(e.message); }
+    }
+    async function save() {
+      const mix = await together.makeMatch();
+      if (!mix) return;
+      if (!mix.tracks.length) return toast('No matching songs available on your services.');
+      const list = collection.createPlaylist(mix.title, mix.tracks);
+      toast(`Saved ${mix.tracks.length} of ${mix.total} songs in Tint.`);
+      location.hash = list.href;
+    }
+    return section('Tint Match', 'users',
+      row('Mix your liked songs', 'Share up to 10 random liked songs with everyone in this Jam. Anyone in the Jam can save them.',
+        button(shared ? 'Resend picks' : 'Share picks', share)),
+      row(names.length ? names.join(' + ') : 'Waiting for picks',
+        busy ? 'Finding songs on your services…' : shared && names.length >= 2
+          ? 'Shared artists come first, then songs alternate. Save a playlist on this PC.'
+          : 'You and at least one other listener need to share picks. Both need Tint Match.',
+        shared && names.length >= 2 && !busy && button('Save Match', save, 'primary')));
+  }
+
   function hosting() {
     const { code } = together.session;
     // One line, so it survives being pasted into a single-line box (which drops line breaks).
@@ -133,6 +161,7 @@ export function togetherView({ params } = {}) {
         row('End Jam', 'Everyone stops following. Your music carries on.', button('End', () => together.leave()))),
       section(`Listening (${together.session.people.length})`, 'user', h('div', { class: 'set-row is-stack' }, people(together.session.people))),
       turns(),
+      matchSection(),
     ];
   }
 
@@ -160,6 +189,7 @@ export function togetherView({ params } = {}) {
         row('Leave', relayLine(), button('Leave', () => together.leave()))),
       section('In this Jam', 'user', h('div', { class: 'set-row is-stack' }, people(s.people))),
       turns(),
+      matchSection(),
     ];
   }
 

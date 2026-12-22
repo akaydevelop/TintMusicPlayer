@@ -480,7 +480,7 @@ async function boot() {
   if (!prefs.prefs.welcomed) history.replaceState(null, '', '#/welcome');
   show();
   performance.mark('tint-view');
-  apple.init().then(() => likes.warm());
+  apple.init().then(() => { likes.warm(); warmPlaylists(); });
   update.init();
   await services;
   likes.warm();
@@ -492,7 +492,14 @@ async function boot() {
       get('/api/pending-link').catch(() => {}); // drain queue copy
     }
   });
-  window.addEventListener('focus', () => checkPendingLink());
+  function warmPlaylists() {
+    for (const service of [apple, youtube, spotify]) {
+      if (service.isSignedIn()) service.libraryPlaylists();
+    }
+  }
+  warmPlaylists();
+  window.addEventListener('focus', () => { checkPendingLink(); warmPlaylists(); });
+  setInterval(() => { if (!document.hidden) warmPlaylists(); }, 30 * 60 * 1000);
   checkPendingLink();
 }
 

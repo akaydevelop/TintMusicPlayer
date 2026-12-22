@@ -151,6 +151,7 @@ let appleRefusesExplicit = false;
 
 /** Where else a streamed song could come from, if that service is set up to play. */
 function otherService(track) {
+  if (guarded('fallback')) return null;
   const candidates = [
     track.source !== 'spotify' && spotify.isSignedIn() && { mod: spotify, key: 'spotify' },
     track.source !== 'youtube' && youtube.isReady() && { mod: youtube, key: 'youtube' },
@@ -194,7 +195,7 @@ async function playElsewhere(my, track, message, options) {
 function start(index, { autoplay = true, skip = false, fadeUp = false, from = null, trigger = from ? 'jam' : 'manual' } = {}) {
   const track = state.queue[index];
   if (!track) return;
-  const short = !!prefs.shortSkip && skip && trigger === 'manual';
+  const short = !!prefs.shortSkip && skip && (trigger === 'manual' || trigger === 'jam');
   blend = skip && autoplay && engine && state.playing && !state.loading ? prefs.crossfadeMs || 0 : 0;
   if (short) blend = Math.min(200, blend);
   rise = blend || (fadeUp && autoplay ? prefs.pauseFadeMs || 0 : 0);
@@ -211,6 +212,25 @@ function start(index, { autoplay = true, skip = false, fadeUp = false, from = nu
   state.playing = false;
   state.error = null;
   state.format = null;
+  const route = hostRoute?.(track);
+  if (route) {
+    hushOthers(null);
+    engine = null;
+    emit('state');
+    route.then(replacement => {
+      if (my !== session || current() !== track) return;
+      if (!replacement) {
+        emit('track');
+        return fail(my, "Couldn't find this recording on Spotify for the Jam.", { last: true });
+      }
+      state.queue[state.index] = replacement;
+      const original = order.original?.indexOf(track) ?? -1;
+      if (original >= 0) order.original[original] = replacement;
+      emit('queue');
+      start(state.index, { autoplay, fadeUp, from, trigger });
+    });
+    return;
+  }
   emit('track');
   emit('state');
   save();
@@ -958,7 +978,17 @@ export function setVolume(volume, { muted = false } = {}) {
 // `guard(action, ...details)` answers true when it has dealt with the action itself.
 
 let guard = null;
-export const setGuard = (fn) => { guard = fn; };
+let hostRoute = null;
+let arrangeUpcoming = null;
+export function setGuard(fn, route, arrange) {
+  guard = fn;
+  hostRoute = route;
+  arrangeUpcoming = arrange;
+}
+export function routeCurrent() {
+  const at = state.time;
+  start(state.index, { autoplay: state.playing || state.loading, from: () => at });
+}
 const guarded = (action, ...details) => !!guard?.(action, ...details);
 
 /** Stops whatever is sounding, without moving through the queue. */
@@ -997,7 +1027,7 @@ export function reinstate(snap) {
 }
 
 export const { playNext, addToQueue, removeAt, clearUpcoming, setShuffle, cycleRepeat, replaceUpcoming } =
-  queueControls({ state, order, guarded, current, emit, save, playList });
+  queueControls({ state, order, guarded, current, emit, save, playList, arrangeUpcoming: () => arrangeUpcoming?.() });
 
 // ---- window title -------------------------------------------------------------------------------
 

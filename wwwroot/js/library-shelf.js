@@ -1,7 +1,6 @@
 // One part of a signed-in library (albums, songs or playlists from one service), shared by Apple
 // Music, YouTube Music and Spotify so the three behave the same:
-// - the copy saved last time shows at once, and the service is only asked again when the person
-//   presses refresh (or when nothing has been saved yet);
+// - cached rows show immediately while stale shelves refresh in the background;
 // - a fetch fills the list in page by page the first time, and swaps the whole list when it ends
 //   on a refresh, so a saved list never shrinks half-way;
 // - every service stops at the same number of items;
@@ -21,10 +20,13 @@ export function libraryShelf(service, kind, { fetchAll, signedIn, changed }) {
   const part = { items: [], state: 'idle', error: null, savedAt: 0 };
   let run = 0; // goes up on each fetch and each clear, so an old fetch's pages are dropped
   let fetching = false;
+  let lastAttempt = 0;
+  const stale = () => Date.now() - Math.max(part.savedAt, lastAttempt) >= 6 * 60 * 60 * 1000;
 
   async function fetchNow() {
     const mine = ++run;
     fetching = true;
+    lastAttempt = Date.now();
     const first = !part.items.length;
     let got = [];
     part.state = 'loading';
@@ -62,6 +64,7 @@ export function libraryShelf(service, kind, { fetchAll, signedIn, changed }) {
       part.savedAt = kept.savedAt || 0;
       part.state = 'done';
       changed();
+      if (mine === run && signedIn() && stale()) fetchNow();
     } else {
       fetchNow();
     }
@@ -71,6 +74,7 @@ export function libraryShelf(service, kind, { fetchAll, signedIn, changed }) {
     /** The part as it stands ({ items, state, error, savedAt }); the first read opens it. */
     read() {
       if (part.state === 'idle' && signedIn()) open();
+      else if (!fetching && (part.state === 'done' || part.state === 'error') && stale() && signedIn()) fetchNow();
       return part;
     },
     /** Asks the service again. Whatever is shown stays until the new list is complete. */
@@ -88,6 +92,7 @@ export function libraryShelf(service, kind, { fetchAll, signedIn, changed }) {
     /** Forgets this run's copy (a sign-in changed); `forget` also drops the saved one (signed out). */
     clear({ forget = false } = {}) {
       run++;
+      lastAttempt = 0;
       fetching = false;
       part.items = [];
       part.state = 'idle';
