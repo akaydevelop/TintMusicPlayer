@@ -4,6 +4,7 @@
 import { get } from './api.js';
 import { bestMatch, sameName } from './match.js';
 import { libraryShelf } from './library-shelf.js';
+import { prefs } from './prefs.js';
 
 const MUSICKIT_URL = 'https://js-cdn.music.apple.com/musickit/v3/musickit.js';
 
@@ -14,10 +15,12 @@ let tokenSource = null; // pasted | key | web
 const wired = new WeakSet();
 const listeners = new Set();
 
-export const instance = () => music;
-export const getStatus = () => status;
-export const getProblem = () => problem;
-export const isSignedIn = () => !!music?.isAuthorized;
+export const isEnabled = () => prefs.apple?.enabled !== false;
+export const instance = () => (isEnabled() ? music : null);
+export const getStatus = () => (isEnabled() ? status : 'off');
+export const getProblem = () => (isEnabled() ? problem : null);
+export const isAuthorized = () => !!music?.isAuthorized;
+export const isSignedIn = () => isEnabled() && !!music?.isAuthorized;
 export const onChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 const changed = () => listeners.forEach((fn) => fn());
 
@@ -59,8 +62,23 @@ async function configure(token) {
 }
 
 /** Sets MusicKit up if a developer token is available. Safe to call again after settings change. */
-export async function init() {
+export async function init({ reuse = false } = {}) {
   if (status === 'loading') return;
+  if (!isEnabled()) {
+    if (music) {
+      try { music.pause?.()?.catch?.(() => {}); } catch { /* nothing was playing */ }
+    }
+    status = 'off';
+    problem = null;
+    changed();
+    return;
+  }
+  if (reuse && music && tokenSource) {
+    status = 'ready';
+    problem = null;
+    changed();
+    return;
+  }
   status = 'loading';
   problem = null;
   changed();
@@ -96,6 +114,7 @@ export async function init() {
 }
 
 export async function signIn() {
+  if (!isEnabled()) throw new Error('Apple Music is turned off in Settings.');
   if (!music) throw new Error('Apple Music is not set up yet.');
   await music.authorize();
   clearLibrary({ forget: true });
@@ -115,7 +134,7 @@ export async function signOut() {
 // (Brazil among them) and remembers the choice per sign-in. Apple's servers hold a second,
 // account-wide restriction that only Apple's own settings can lift.
 
-export const explicitAllowed = () => !!music && music.restrictedEnabled !== true;
+export const explicitAllowed = () => isEnabled() && !!music && music.restrictedEnabled !== true;
 
 export function setExplicitAllowed(on) {
   if (!music) return;
@@ -143,6 +162,7 @@ function explain(e) {
 }
 
 async function call(path, params) {
+  if (!isEnabled()) throw new Error('Apple Music is turned off in Settings.');
   if (!music) throw new Error('Apple Music is not set up yet.');
   try {
     const res = await music.api.music(path, params);
@@ -184,7 +204,7 @@ const englishTitles = new Map();
 export async function englishTitle(track) {
   if (!JAPANESE.test(track?.title || '')) return null;
   if (track.englishTitle) return track.englishTitle;
-  if (track.source !== 'apple' || !/^\d+$/.test(track.appleId || '') || !music) return null;
+  if (track.source !== 'apple' || !/^\d+$/.test(track.appleId || '') || !instance()) return null;
   const id = track.appleId;
   if (!englishTitles.has(id)) {
     if (englishTitles.size >= 200) englishTitles.delete(englishTitles.keys().next().value);
@@ -198,6 +218,7 @@ export async function englishTitle(track) {
 
 /** Those names for a whole album in as few requests as it takes, kept on the songs. True if any turned up. */
 export async function findEnglishTitles(tracks) {
+  if (!instance()) return false;
   const wanted = tracks.filter((t) => !t.englishTitle && t.source === 'apple' && JAPANESE.test(t.title) && /^\d+$/.test(t.appleId || ''));
   let found = false;
   for (let i = 0; i < wanted.length; i += 100) {

@@ -489,13 +489,29 @@ sealed class LocalServer : IDisposable
                 return;
 
             case "youtube/call" when post:
+                try
                 {
                     var answer = Encoding.UTF8.GetBytes(await _youtube.Call(body?["endpoint"]?.GetValue<string>() ?? "", body?["body"], body?["next"]?.GetValue<string>()));
                     res.ContentType = "application/json; charset=utf-8";
                     res.ContentLength64 = answer.Length;
                     await res.OutputStream.WriteAsync(answer);
-                    return;
                 }
+                catch (ArgumentException ex)
+                {
+                    res.StatusCode = 400;
+                    await WriteJson(res, new { error = ex.Message });
+                }
+                catch (HttpRequestException ex)
+                {
+                    res.StatusCode = 502;
+                    await WriteJson(res, new { error = ex.Message });
+                }
+                catch (TaskCanceledException)
+                {
+                    res.StatusCode = 504;
+                    await WriteJson(res, new { error = "YouTube Music took too long to answer. Try again in a moment." });
+                }
+                return;
 
             case "lyrics":
                 {
@@ -728,6 +744,7 @@ sealed class LocalServer : IDisposable
         welcomed = _settings.WelcomeDone,
         apple = new
         {
+            enabled = _settings.AppleEnabled,
             teamId = _settings.AppleTeamId ?? "",
             keyId = _settings.AppleKeyId ?? "",
             hasKey = !string.IsNullOrEmpty(_settings.ApplePrivateKeyProtected),
@@ -835,6 +852,7 @@ sealed class LocalServer : IDisposable
             _settings.Welcomed = welcomed.GetValue<bool>();
             if (_settings.Welcomed == true) _settings.WelcomeSeen = Settings.WelcomeVersion;
         }
+        if (o["appleEnabled"] is JsonValue appleOn) _settings.AppleEnabled = appleOn.GetValue<bool>();
         if (o["appleTeamId"] is JsonValue team) _settings.AppleTeamId = team.GetValue<string>().Trim();
         if (o["appleKeyId"] is JsonValue keyId) _settings.AppleKeyId = keyId.GetValue<string>().Trim();
         if (o["appleToken"] is JsonValue token)
@@ -848,6 +866,7 @@ sealed class LocalServer : IDisposable
             _settings.AppleTeamId = _settings.AppleKeyId = null;
             _settings.ApplePrivateKeyProtected = _settings.AppleRawTokenProtected = null;
             _settings.AppleUseWebToken = false;
+            _settings.AppleEnabled = true;
         }
 
         bool discordChanged = false;

@@ -429,14 +429,22 @@ sealed partial class YouTube : IDisposable
         await FreshCookies();
         var cookies = Cookies();
         using var reply = await Ask(address, text, cookies);
+        bool isRead = endpoint is "search" or "browse" or "next";
         // A sign-in YouTube no longer accepts shouldn't take search and the catalog down with it.
-        if (cookies != null && reply.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+        if (cookies != null && isRead && reply.StatusCode is HttpStatusCode.BadRequest or HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
         {
             using var plain = await Ask(address, text, null);
-            if (!plain.IsSuccessStatusCode) throw new HttpRequestException($"YouTube Music answered {(int)plain.StatusCode}.");
-            return await plain.Content.ReadAsStringAsync();
+            if (plain.IsSuccessStatusCode) return await plain.Content.ReadAsStringAsync();
+            if (reply.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+                throw new HttpRequestException($"YouTube Music rejected your Google sign-in ({(int)reply.StatusCode}). Sign out and in again in Settings.");
+            throw new HttpRequestException($"YouTube Music answered {(int)reply.StatusCode} ({endpoint}).");
         }
-        if (!reply.IsSuccessStatusCode) throw new HttpRequestException($"YouTube Music answered {(int)reply.StatusCode}.");
+        if (!reply.IsSuccessStatusCode)
+        {
+            if (reply.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden && cookies != null)
+                throw new HttpRequestException($"YouTube Music rejected your Google sign-in ({(int)reply.StatusCode}). Sign out and in again in Settings.");
+            throw new HttpRequestException($"YouTube Music answered {(int)reply.StatusCode} ({endpoint}).");
+        }
         return await reply.Content.ReadAsStringAsync();
     }
 

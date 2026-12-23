@@ -6,14 +6,43 @@ import * as apple from './apple.js';
 import * as youtube from './youtube.js';
 import * as spotify from './spotify.js';
 import { local, compareText } from './library.js';
+import { prefs } from './prefs.js';
 
 const profiles = new Map();
 
+// Keep the recommendation's identity for verification. Choose the destination
+// when the card opens, including when the original profile came from cache.
+export function similarCard(item) {
+  const source = item.href.startsWith('#/artist/y/') ? 'y' : 'a';
+  return { ...item, href: `#/artist/similar/${source}/${encodeURIComponent(item.id)}/${encodeURIComponent(item.title)}` };
+}
+
+export function similarProfile([source, id, name]) {
+  const anchor = source === 'y' ? { youtube: id } : { apple: id };
+  return profile({ ...anchor, name, main: prefs.mainService || (source === 'y' ? 'youtube' : 'apple') });
+}
+
 /** `ref` is { apple }, { youtube }, { spotify } (an artist id there) or { name } (an artist on this PC). */
 export async function profile(ref) {
-  // Opened as Tint starts, the page waits for Apple Music rather than make do without it.
-  await apple.settled();
+  if (ref.main === 'pc') {
+    const mine = text => compareText(text, ref.name) === 0;
+    return {
+      name: ref.name, genres: [], songs: [], sections: [], similar: [], from: {},
+      local: {
+        albums: local.albums.filter(a => mine(a.artist)),
+        songs: local.tracks.filter(t => mine(t.artist) || mine(t.albumArtist)),
+      },
+    };
+  }
+  await Promise.all([apple.settled(), ref.main === 'spotify' && spotify.settled(), ref.main === 'youtube' && youtube.settled()]);
   const on = { apple: !!apple.instance(), youtube: youtube.isReady(), spotify: spotify.isSignedIn() };
+  if (ref.main) {
+    // Only the recommendation source and the selected catalog are needed.
+    for (const service of Object.keys(on)) {
+      if (!ref[service] && service !== ref.main) on[service] = false;
+    }
+    if (!on[ref.main]) throw new Error('Connect your main service in Settings to open this artist.');
+  }
   const key = JSON.stringify([ref, on]);
   if (!profiles.has(key)) {
     if (profiles.size >= 20) profiles.delete(profiles.keys().next().value);
@@ -111,9 +140,9 @@ async function build(ref, { apple: appleOn, youtube: youtubeOn, spotify: spotify
     ref.youtube && youtubeOn ? youtube.artist(ref.youtube) : null,
     ref.spotify && spotifyOn ? spotify.artist(ref.spotify) : null,
   ]);
-  const primary = fromApple || fromSpotify || fromYouTube || null;
+  let primary = fromApple || fromSpotify || fromYouTube || null;
   const name = primary?.title || ref.name || '';
-  if (!name) throw new Error(ref.apple ? 'Apple Music is not set up yet.' : ref.spotify ? 'Sign in to Spotify in Settings first.' : 'YouTube Music is off. Switch it on in Settings.');
+  if (!name) throw new Error(ref.apple ? (apple.isEnabled() ? 'Apple Music is not set up yet.' : 'Apple Music is turned off in Settings.') : ref.spotify ? 'Sign in to Spotify in Settings first.' : 'YouTube Music is off. Switch it on in Settings.');
 
   // Local catalog for this artist name also helps verify identity when opened from a PC track.
   const localMine = (text) => compareText(text, name) === 0;
@@ -147,6 +176,12 @@ async function build(ref, { apple: appleOn, youtube: youtubeOn, spotify: spotify
   fromYouTube ||= resolvedYouTube;
   fromSpotify ||= resolvedSpotify;
 
+  if (ref.main) {
+    primary = { apple: fromApple, spotify: fromSpotify, youtube: fromYouTube }[ref.main];
+    const service = { apple: 'Apple Music', spotify: 'Spotify', youtube: 'YouTube Music' }[ref.main];
+    if (!primary) throw new Error(`Couldn't match ${name} on ${service}. Check your connection or search for the artist there.`);
+  }
+
   // YouTube's shelves, when Apple Music can't give the discography: releases, then similar artists.
   const shelves = fromYouTube?.shelves || [];
   const releases = shelves.filter((s) => s.items.every((item) => item.href.includes('#/album/')));
@@ -156,14 +191,15 @@ async function build(ref, { apple: appleOn, youtube: youtubeOn, spotify: spotify
   const mine = (text) => names.some((n) => compareText(text, n) === 0);
 
   // Prefer the service the artist page was opened from when picking top songs and discography.
-  const preferSpotify = !!ref.spotify && !!fromSpotify;
+  const preferSpotify = ref.main === 'spotify' || (!!ref.spotify && !!fromSpotify);
   const preferYouTube = !!ref.youtube && !!fromYouTube;
-  const songs = preferSpotify && fromSpotify.songs.length ? fromSpotify.songs
+  const songs = ref.main ? primary.songs : preferSpotify && fromSpotify.songs.length ? fromSpotify.songs
     : preferYouTube && fromYouTube.songs.length ? fromYouTube.songs
       : fromApple?.songs.length ? fromApple.songs
         : fromSpotify?.songs.length ? fromSpotify.songs
           : fromYouTube?.songs || [];
-  const sections = preferSpotify
+  const sections = ref.main === 'youtube' ? releases.map(s => [s.title, s.items])
+    : preferSpotify
     ? [['Albums', fromSpotify.albums], ['Singles & EPs', fromSpotify.singles]]
     : fromApple
       ? [['Albums', fromApple.albums], ['EPs', fromApple.eps], ['Singles', fromApple.singles],
@@ -183,7 +219,7 @@ async function build(ref, { apple: appleOn, youtube: youtubeOn, spotify: spotify
     subscribers: fromYouTube?.subscribers || '',
     songs,
     sections,
-    similar: fromApple?.similar?.length ? fromApple.similar : similar,
+    similar: ref.main === 'youtube' && similar.length ? similar : fromApple?.similar?.length ? fromApple.similar : similar,
     local: {
       albums: local.albums.filter((a) => mine(a.artist)),
       songs: local.tracks.filter((t) => mine(t.artist) || mine(t.albumArtist)),

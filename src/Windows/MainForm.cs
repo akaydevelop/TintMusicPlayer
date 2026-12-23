@@ -528,12 +528,13 @@ sealed class MainForm : Form, IHost
             nc.rgrc0.left += bx;
             nc.rgrc0.right -= bx;
             nc.rgrc0.bottom -= by;
-            if (WindowState == FormWindowState.Maximized) nc.rgrc0.top += by;
+            // During maximize/restore, WinForms still reports the previous state
+            // until WM_SIZE. Only a maximized window overhangs the work area.
+            if (IsZoomed(m.HWnd)) nc.rgrc0.top += by;
             Marshal.StructureToPtr(nc, m.LParam, false);
             m.Result = IntPtr.Zero;
             return;
         }
-        if (m.Msg == WM_SIZE) PostWindowState();
         if (m.Msg == TaskbarButtons.Created) _taskbar.Attach(Handle, DeviceDpi);
         else if (m.Msg == WM_SETTINGCHANGE) _taskbar.Restyle(DeviceDpi);
         else if (m.Msg == WM_COMMAND && TaskbarButtons.CommandFor(m.WParam) is { } command)
@@ -542,6 +543,7 @@ sealed class MainForm : Form, IHost
             return;
         }
         base.WndProc(ref m);
+        if (m.Msg == WM_SIZE) PostWindowState();
     }
 
     void HandleWindowMessage(string json)
@@ -574,7 +576,7 @@ sealed class MainForm : Form, IHost
     {
         try
         {
-            bool max = WindowState == FormWindowState.Maximized;
+            bool max = IsZoomed(Handle);
             _web.CoreWebView2?.PostWebMessageAsJson($"{{\"is\":\"window\",\"maximized\":{(max ? "true" : "false")}}}");
         }
         catch { }
@@ -591,6 +593,9 @@ sealed class MainForm : Form, IHost
 
     [DllImport("dwmapi.dll")]
     static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS margins);
+
+    [DllImport("user32.dll")]
+    static extern bool IsZoomed(IntPtr hwnd);
 
     [DllImport("user32.dll")]
     static extern int GetSystemMetricsForDpi(int nIndex, uint dpi);

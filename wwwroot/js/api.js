@@ -6,7 +6,14 @@ const resolve = (path) => path.replace(/^\//, '');
 
 async function request(path, options) {
   const res = await fetch(resolve(path), options);
-  if (!res.ok) throw new Error(`${path} answered ${res.status}`);
+  if (!res.ok) {
+    let message = `${path} answered ${res.status}`;
+    try {
+      const data = await res.json();
+      if (data?.error) message = data.error;
+    } catch { /* non-JSON error body */ }
+    throw new Error(message);
+  }
   return res.json();
 }
 

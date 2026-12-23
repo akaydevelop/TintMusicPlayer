@@ -22,6 +22,8 @@ sealed class Settings
     /// <summary>A ready-made developer token pasted by the user, kept with Protect.</summary>
     public string? AppleRawTokenProtected { get; set; }
 
+    /// <summary>Include your Apple Music library and catalog in Home, Albums, Songs, Playlists and Search.</summary>
+    public bool AppleEnabled { get; set; } = true;
     /// <summary>Use the token Apple's own web player ships with, for people without a developer key.</summary>
     public bool AppleUseWebToken { get; set; }
 
@@ -102,7 +104,7 @@ sealed class Settings
             s.Welcomed = !fresh;
             if (!fresh && s.MainService.Length == 0)
             {
-                bool apple = s.AppleUseWebToken || !string.IsNullOrEmpty(s.AppleRawTokenProtected) || !string.IsNullOrEmpty(s.ApplePrivateKeyProtected);
+                bool apple = s.AppleEnabled && (s.AppleUseWebToken || !string.IsNullOrEmpty(s.AppleRawTokenProtected) || !string.IsNullOrEmpty(s.ApplePrivateKeyProtected));
                 s.MainService = apple ? "apple" : s.YouTubeEnabled ? "youtube" : "pc";
             }
             s.Save();

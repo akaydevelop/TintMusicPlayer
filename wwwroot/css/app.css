@@ -713,22 +713,57 @@ input, textarea, select { font: inherit; color: inherit; }
 #tabs a.tab-icon[aria-current='page'] svg { animation: home-in 0.28s var(--ease); }
 @keyframes home-in { from { scale: 0.88; opacity: 0.7; } }
 
-.search { position: relative; flex: 0 1 240px; min-width: 120px; transition: flex-basis 0.3s var(--ease), min-width 0.3s var(--ease); }
-.search-icon { position: absolute; left: 11px; top: 50%; translate: 0 -50%; display: grid; color: var(--dim); pointer-events: none; }
+.search { position: relative; flex: 0 0 34px; width: 34px; height: 34px; min-width: 34px; transition: flex-basis 0.36s var(--ease), width 0.36s var(--ease), min-width 0.36s var(--ease); }
+.search-icon { position: absolute; left: 11px; top: 50%; translate: 0 -50%; display: grid; color: var(--dim); pointer-events: none; transition: left 0.28s var(--ease), color 0.2s var(--ease); }
+#bar .search-icon { left: 9px; }
 .search-icon svg { width: 16px; height: 16px; }
 .search input {
   width: 100%;
   height: 34px;
-  padding: 0 12px 0 34px;
+  padding: 0;
   border: 1px solid transparent;
   border-radius: 17px;
-  background: var(--hover);
+  background: transparent;
+  color: var(--ink);
+  cursor: pointer;
   user-select: text;
-  transition: border-color 0.2s var(--ease), box-shadow 0.2s var(--ease);
+  transition: background-color 0.22s var(--ease), border-color 0.2s var(--ease), box-shadow 0.22s var(--ease), padding 0.28s var(--ease);
 }
-.search input::placeholder { color: var(--dim); }
+.search input::placeholder { color: transparent; transition: color 0.18s var(--ease); }
+.search:not(:focus-within):not(:has(input:not(:placeholder-shown))):hover input { background: var(--hover); }
+.search:not(:focus-within):not(:has(input:not(:placeholder-shown))):hover .search-icon { color: var(--ink); }
+.search:focus-within,
+.search:has(input:not(:placeholder-shown)) { flex: 0 1 240px; width: 240px; min-width: 140px; }
+#bar .search:focus-within .search-icon,
+#bar .search:has(input:not(:placeholder-shown)) .search-icon { left: 11px; color: var(--ink); }
+.search:focus-within input,
+.search:has(input:not(:placeholder-shown)) input { padding: 0 32px 0 34px; background: var(--hover); cursor: text; }
+.search:focus-within input::placeholder,
+.search:has(input:not(:placeholder-shown)) input::placeholder { color: var(--dim); }
 .search input:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in oklab, var(--accent) 24%, transparent); }
 .search input::-webkit-search-cancel-button { display: none; }
+.search-close {
+  position: absolute;
+  right: 5px;
+  top: 50%;
+  translate: 0 -50%;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: var(--dim);
+  cursor: pointer;
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.18s var(--ease), background-color 0.16s var(--ease), color 0.16s var(--ease);
+}
+.search-close svg { width: 14px; height: 14px; }
+.search-close:hover { background: color-mix(in oklab, var(--ink) 10%, transparent); color: var(--ink); }
+.search:focus-within .search-close,
+.search:has(input:not(:placeholder-shown)) .search-close { opacity: 1; pointer-events: auto; }
 
 #scroller { flex: 1; min-height: 0; overflow-y: auto; container-type: inline-size; scrollbar-gutter: stable; }
 .page { --pad: 28px; padding: 4px var(--pad) 56px; }
@@ -767,7 +802,7 @@ input, textarea, select { font: inherit; color: inherit; }
   background: var(--accent);
   opacity: 0;
   pointer-events: none;
-  transition: translate 0.22s var(--ease), width 0.22s var(--ease), opacity 0.12s var(--ease);
+  transition: translate 0.36s var(--ease), width 0.36s var(--ease), opacity 0.14s var(--ease);
 }
 .seg-pill.is-on { opacity: 1; }
 .seg-pill.no-slide { transition: none; }
@@ -784,7 +819,7 @@ input, textarea, select { font: inherit; color: inherit; }
   color: var(--dim);
   font-weight: 600;
   font-size: 13px;
-  transition: color 0.18s var(--ease), background-color 0.18s var(--ease), scale 0.18s var(--ease);
+  transition: color 0.26s var(--ease), background-color 0.18s var(--ease), scale 0.18s var(--ease);
 }
 .segmented.is-icons button { width: 34px; height: 30px; padding: 0; }
 .seg-icon { display: inline-grid; place-items: center; }
@@ -1729,92 +1764,263 @@ body.is-dragging-playlist .tag-chip[data-tag] { border-color: color-mix(in oklab
 .menu-label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .menu-sep { border: 0; height: 1px; margin: 5px 8px; background: color-mix(in oklab, var(--ink) 10%, transparent); }
 
-/* Tailored micro-animations for icons on hover, matching what each action does. */
-.menu-icon svg, .btn-icon svg, .tag-add-icon svg, .icon-btn svg, .segmented.is-icons .seg-icon svg {
-  transition: transform 0.2s var(--ease);
+/* Tailored SVG part animations ("Vivo" preset) — every icon moves the way its subject works. */
+:root {
+  --ic-amp: 1.35;
+  --ic-dur: 1.12;
+  --ic-spring: cubic-bezier(0.2, 1.55, 0.35, 1);
+}
+svg[data-ic] { overflow: visible; }
+svg[data-ic] .p-a, svg[data-ic] .p-b, svg[data-ic] .p-1, svg[data-ic] .p-2, svg[data-ic] .p-3, svg[data-ic] .p-4,
+svg[data-ic] .p-tri, svg[data-ic] .p-bar, svg[data-ic] .p-l, svg[data-ic] .p-r, svg[data-ic] .p-body,
+svg[data-ic] .p-w1, svg[data-ic] .p-w2, svg[data-ic] .p-w3, svg[data-ic] .p-x, svg[data-ic] .p-screen,
+svg[data-ic] .p-scan, svg[data-ic] .p-k1, svg[data-ic] .p-k2, svg[data-ic] .p-k3, svg[data-ic] .p-door,
+svg[data-ic] .p-h, svg[data-ic] .p-l1, svg[data-ic] .p-l2, svg[data-ic] .p-l3, svg[data-ic] .p-arrow,
+svg[data-ic] .p-tray, svg[data-ic] .p-front, svg[data-ic] .p-back, svg[data-ic] .p-d1, svg[data-ic] .p-d2,
+svg[data-ic] .p-d3, svg[data-ic] .p-d4, svg[data-ic] .p-all, svg[data-ic] .p-note, svg[data-ic] .p-pip,
+svg[data-ic] .p-plus, svg[data-ic] .p-one {
+  transform-box: fill-box;
   transform-origin: center;
 }
+
+@keyframes ic-play-tri {
+  0%, 100% { transform: translateX(0) scale(1); }
+  40% { transform: translateX(calc(2.2px * var(--ic-amp))) scale(calc(1 + 0.08 * var(--ic-amp)), calc(1 - 0.06 * var(--ic-amp))); }
+}
+@keyframes ic-pause-l {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  35% { transform: translateY(calc(-1.4px * var(--ic-amp))) scaleY(0.92); }
+  70% { transform: translateY(calc(0.8px * var(--ic-amp))) scaleY(1.04); }
+}
+@keyframes ic-pause-r {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  45% { transform: translateY(calc(1.4px * var(--ic-amp))) scaleY(0.92); }
+  78% { transform: translateY(calc(-0.7px * var(--ic-amp))) scaleY(1.04); }
+}
+@keyframes ic-next-tri { 0%, 100% { transform: translateX(0); } 42% { transform: translateX(calc(2.6px * var(--ic-amp))); } }
+@keyframes ic-next-bar { 0%, 25%, 100% { transform: translateX(0) scaleY(1); } 48% { transform: translateX(calc(1.2px * var(--ic-amp))) scaleY(0.86); } }
+@keyframes ic-prev-tri { 0%, 100% { transform: translateX(0); } 42% { transform: translateX(calc(-2.6px * var(--ic-amp))); } }
+@keyframes ic-prev-bar { 0%, 25%, 100% { transform: translateX(0) scaleY(1); } 48% { transform: translateX(calc(-1.2px * var(--ic-amp))) scaleY(0.86); } }
+@keyframes ic-shuf-a { 0%, 100% { transform: translate(0, 0); } 40% { transform: translate(calc(1.6px * var(--ic-amp)), calc(-1.4px * var(--ic-amp))); } }
+@keyframes ic-shuf-b { 0%, 100% { transform: translate(0, 0); } 40% { transform: translate(calc(1.6px * var(--ic-amp)), calc(1.4px * var(--ic-amp))); } }
+@keyframes ic-rep-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(180deg); } }
+@keyframes ic-rep-one { 0%, 100% { transform: scale(1); } 50% { transform: scale(calc(1 + 0.35 * var(--ic-amp))) translateY(-0.5px); } }
+@keyframes ic-vol-body { 0%, 100% { transform: scale(1); } 35% { transform: scale(calc(1 + 0.06 * var(--ic-amp))); } }
+@keyframes ic-vol-wave {
+  0%, 100% { opacity: 1; transform: translateX(0) scale(1); }
+  40% { opacity: 0.25; transform: translateX(calc(1.4px * var(--ic-amp))) scale(0.92); }
+  75% { opacity: 1; transform: translateX(calc(0.4px * var(--ic-amp))) scale(1.06); }
+}
+@keyframes ic-mute-recoil { 0%, 100% { transform: translateX(0); } 30% { transform: translateX(calc(-1.8px * var(--ic-amp))); } }
+@keyframes ic-mute-x {
+  0%, 100% { transform: scale(1) rotate(0); }
+  30% { transform: scale(calc(1 + 0.22 * var(--ic-amp))) rotate(calc(-10deg * var(--ic-amp))); }
+  65% { transform: scale(0.94) rotate(calc(6deg * var(--ic-amp))); }
+}
+@keyframes ic-grid-pop {
+  0%, 100% { transform: scale(1); }
+  42% { transform: scale(calc(1 - 0.22 * var(--ic-amp))); }
+  76% { transform: scale(calc(1 + 0.1 * var(--ic-amp))); }
+}
+@keyframes ic-pc-screen {
+  0%, 100% { transform: translateY(0) scaleY(1); }
+  38% { transform: translateY(calc(-1.2px * var(--ic-amp))) scaleY(calc(1 + 0.05 * var(--ic-amp))); }
+  72% { transform: translateY(calc(0.4px * var(--ic-amp))) scaleY(0.98); }
+}
+@keyframes ic-pc-scan { 0% { opacity: 0; transform: translateX(-6px); } 30% { opacity: 0.9; } 100% { opacity: 0; transform: translateX(9px); } }
+@keyframes ic-apple-box { 0%, 100% { transform: scale(1); } 35% { transform: scale(calc(1 + 0.06 * var(--ic-amp))); } }
+@keyframes ic-apple-note {
+  0%, 100% { transform: rotate(0) translateY(0); }
+  30% { transform: rotate(calc(-9deg * var(--ic-amp))) translateY(calc(-1.1px * var(--ic-amp))); }
+  62% { transform: rotate(calc(6deg * var(--ic-amp))) translateY(calc(0.4px * var(--ic-amp))); }
+}
+@keyframes ic-yt-play { 0%, 100% { transform: translateX(0) scale(1); } 42% { transform: translateX(calc(1.8px * var(--ic-amp))) scale(calc(1 + 0.1 * var(--ic-amp))); } }
+@keyframes ic-yt-ring { 0%, 100% { transform: scale(1); } 45% { transform: scale(calc(1 + 0.08 * var(--ic-amp))); } }
+@keyframes ic-sp-wave {
+  0%, 100% { transform: translateY(0) scaleX(1); }
+  38% { transform: translateY(calc(-12px * var(--ic-amp))) scaleX(calc(1 + 0.07 * var(--ic-amp))); }
+  72% { transform: translateY(2px) scaleX(1.02); }
+}
+@keyframes ic-settings-k1 { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(calc(-3.6px * var(--ic-amp))); } }
+@keyframes ic-settings-k2 { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(calc(3.8px * var(--ic-amp))); } }
+@keyframes ic-settings-k3 { 0%, 100% { transform: translateX(0); } 50% { transform: translateX(calc(-3.4px * var(--ic-amp))); } }
+@keyframes ic-home-roof { 0%, 100% { transform: translateY(0); } 40% { transform: translateY(calc(-1.8px * var(--ic-amp))); } }
+@keyframes ic-home-door { 0%, 100% { transform: scaleY(1); } 45% { transform: scaleY(calc(1 - 0.18 * var(--ic-amp))); } }
+@keyframes ic-search-pan {
+  0%, 100% { transform: translate(0, 0) rotate(0); }
+  32% { transform: translate(calc(-1.4px * var(--ic-amp)), calc(-1.2px * var(--ic-amp))) rotate(calc(-8deg * var(--ic-amp))); }
+  68% { transform: translate(calc(1.2px * var(--ic-amp)), calc(-0.4px * var(--ic-amp))) rotate(calc(8deg * var(--ic-amp))); }
+}
 @keyframes ic-heart {
-  0% { transform: scale(1); }
-  35% { transform: scale(1.24); }
-  65% { transform: scale(0.95); }
-  100% { transform: scale(1.08); }
+  0%, 100% { transform: scale(1); }
+  22% { transform: scale(calc(1 + 0.24 * var(--ic-amp))); }
+  40% { transform: scale(0.95); }
+  60% { transform: scale(calc(1 + 0.16 * var(--ic-amp))); }
 }
-@keyframes ic-shuffle {
-  0% { transform: translateX(0); }
-  35% { transform: translateX(2.5px) scale(1.06); }
-  70% { transform: translateX(-1.5px) scale(1.04); }
-  100% { transform: translateX(0) scale(1.04); }
+@keyframes ic-heart-ring {
+  0% { transform: scale(0.2); opacity: 0.9; }
+  65% { transform: scale(1.1); opacity: 0.5; }
+  100% { transform: scale(1.32); opacity: 0; }
 }
-@keyframes ic-trash {
-  0% { transform: rotate(0deg); }
-  25% { transform: rotate(-11deg) scale(1.06); }
-  55% { transform: rotate(9deg) scale(1.06); }
-  80% { transform: rotate(-5deg); }
-  100% { transform: rotate(0deg); }
+@keyframes ic-trash-lid {
+  0%, 100% { transform: rotate(0) translateY(0); }
+  32%, 62% { transform: rotate(calc(-22deg * var(--ic-amp))) translateY(calc(-2.2px * var(--ic-amp))); }
 }
+@keyframes ic-trash-bin {
+  0%, 100% { transform: rotate(0); }
+  30% { transform: rotate(calc(3deg * var(--ic-amp))); }
+  60% { transform: rotate(calc(-3deg * var(--ic-amp))); }
+}
+@keyframes ic-lyrics-line {
+  0%, 100% { transform: scaleX(1); }
+  35% { transform: scaleX(0.45); }
+  72% { transform: scaleX(1.06); }
+}
+@keyframes ic-refresh-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+@keyframes ic-pin-drop {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  30% { transform: translateY(calc(-2.8px * var(--ic-amp))) rotate(calc(-10deg * var(--ic-amp))); }
+  65% { transform: translateY(calc(1.2px * var(--ic-amp))) rotate(0); }
+}
+@keyframes ic-tag-swing {
+  0%, 100% { transform: rotate(0deg); }
+  24% { transform: rotate(calc(-18deg * var(--ic-amp))); }
+  52% { transform: rotate(calc(12deg * var(--ic-amp))); }
+  78% { transform: rotate(calc(-6deg * var(--ic-amp))); }
+}
+@keyframes ic-share-up { 0%, 100% { transform: translateY(0); } 42% { transform: translateY(calc(-3.4px * var(--ic-amp))); } 72% { transform: translateY(calc(0.6px * var(--ic-amp))); } }
+@keyframes ic-dl-down { 0%, 100% { transform: translateY(0); } 42% { transform: translateY(calc(2.8px * var(--ic-amp))); } }
+@keyframes ic-dl-tray { 0%, 30%, 100% { transform: scaleY(1); } 52% { transform: scaleY(0.84); } }
+@keyframes ic-copy-sheet { 0%, 100% { transform: translate(0, 0); } 42% { transform: translate(calc(2.2px * var(--ic-amp)), calc(-2.2px * var(--ic-amp))); } }
+@keyframes ic-pen-write {
+  0%, 100% { transform: translate(0, 0) rotate(0); }
+  22% { transform: translate(calc(-1.8px * var(--ic-amp)), calc(1px * var(--ic-amp))) rotate(calc(-8deg * var(--ic-amp))); }
+  48% { transform: translate(calc(1.2px * var(--ic-amp)), calc(-0.5px * var(--ic-amp))) rotate(calc(6deg * var(--ic-amp))); }
+  72% { transform: translate(calc(-0.8px * var(--ic-amp)), calc(0.4px * var(--ic-amp))) rotate(calc(-4deg * var(--ic-amp))); }
+}
+@keyframes ic-bm-pull { 0%, 100% { transform: scaleY(1); } 40% { transform: scaleY(calc(1 + 0.14 * var(--ic-amp))); } 72% { transform: scaleY(0.95); } }
+@keyframes ic-folder-open { 0%, 100% { transform: scaleY(1) skewX(0); } 42% { transform: scaleY(calc(1 - 0.12 * var(--ic-amp))) skewX(calc(-10deg * var(--ic-amp))); } }
+@keyframes ic-disc-spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+@keyframes ic-eye-blink { 0%, 100% { transform: scaleY(1); } 42% { transform: scaleY(0.12); } 64% { transform: scaleY(1.06); } }
+@keyframes ic-users-peek { 0%, 100% { transform: translateX(0); } 42% { transform: translateX(calc(2.2px * var(--ic-amp))); } }
+@keyframes ic-list-music { 0%, 100% { transform: translateY(0) rotate(0); } 38% { transform: translateY(calc(-2px * var(--ic-amp))) rotate(calc(-8deg * var(--ic-amp))); } }
+@keyframes ic-plus-turn { 0%, 100% { transform: rotate(0) scale(1); } 50% { transform: rotate(90deg) scale(calc(1 + 0.14 * var(--ic-amp))); } }
+@keyframes ic-mini-pip { 0%, 100% { transform: translate(0, 0) scale(1); } 42% { transform: translate(calc(-2px * var(--ic-amp)), calc(-2px * var(--ic-amp))) scale(0.88); } }
+@keyframes ic-expand-a { 0%, 100% { transform: translate(0, 0); } 42% { transform: translate(calc(2px * var(--ic-amp)), calc(-2px * var(--ic-amp))); } }
+@keyframes ic-expand-b { 0%, 100% { transform: translate(0, 0); } 42% { transform: translate(calc(-2px * var(--ic-amp)), calc(2px * var(--ic-amp))); } }
+@keyframes ic-dot-wave { 0%, 100% { transform: translateY(0); } 38% { transform: translateY(calc(-2.4px * var(--ic-amp))); } }
+@keyframes ic-close-x { 0%, 100% { transform: rotate(0deg) scale(1); } 45% { transform: rotate(90deg) scale(calc(1 + 0.08 * var(--ic-amp))); } }
+@keyframes ic-back-nudge { 0%, 100% { transform: translateX(0); } 42% { transform: translateX(calc(-3px * var(--ic-amp))); } }
+@keyframes ic-note-bounce {
+  0%, 100% { transform: translateY(0) rotate(0); }
+  35% { transform: translateY(calc(-2.4px * var(--ic-amp))) rotate(calc(-7deg * var(--ic-amp))); }
+  68% { transform: translateY(0.5px) rotate(calc(5deg * var(--ic-amp))); }
+}
+@keyframes ic-arrow-r { 0%, 100% { transform: translateX(0); } 42% { transform: translateX(calc(2.6px * var(--ic-amp))); } }
+@keyframes ic-arrow-d { 0%, 100% { transform: translateY(0); } 42% { transform: translateY(calc(2.4px * var(--ic-amp))); } }
+@keyframes ic-db-pulse { 0%, 100% { transform: translateY(0); } 45% { transform: translateY(calc(-1.3px * var(--ic-amp))); } }
+
+/* Active selection triggers for segmented sources & liked heart */
+.segmented button.is-picked svg[data-ic='grid'] .p-1 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 0ms; }
+.segmented button.is-picked svg[data-ic='grid'] .p-2 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 55ms; }
+.segmented button.is-picked svg[data-ic='grid'] .p-3 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 110ms; }
+.segmented button.is-picked svg[data-ic='grid'] .p-4 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 165ms; }
+.segmented button.is-picked svg[data-ic='pc'] .p-screen { animation: ic-pc-screen calc(0.46s * var(--ic-dur)) var(--ic-spring); }
+.segmented button.is-picked svg[data-ic='pc'] .p-scan { animation: ic-pc-scan calc(0.55s * var(--ic-dur)) var(--ease); }
+.segmented button.is-picked svg[data-ic='appleMono'] { animation: ic-apple-box calc(0.44s * var(--ic-dur)) var(--ic-spring); }
+.segmented button.is-picked svg[data-ic='appleMono'] .p-note { animation: ic-apple-note calc(0.52s * var(--ic-dur)) var(--ic-spring); transform-origin: 12px 14px; transform-box: view-box; }
+.segmented button.is-picked svg[data-ic='youtubeMono'] .p-ring { animation: ic-yt-ring calc(0.48s * var(--ic-dur)) var(--ease); transform-origin: 12px 12px; transform-box: view-box; }
+.segmented button.is-picked svg[data-ic='youtubeMono'] .p-tri { animation: ic-yt-play calc(0.42s * var(--ic-dur)) var(--ic-spring); transform-origin: 12px 12px; transform-box: view-box; }
+.segmented button.is-picked svg[data-ic='spotifyMono'] .p-w1 { animation: ic-sp-wave calc(0.46s * var(--ic-dur)) var(--ic-spring) 0ms; }
+.segmented button.is-picked svg[data-ic='spotifyMono'] .p-w2 { animation: ic-sp-wave calc(0.46s * var(--ic-dur)) var(--ic-spring) 75ms; }
+.segmented button.is-picked svg[data-ic='spotifyMono'] .p-w3 { animation: ic-sp-wave calc(0.46s * var(--ic-dur)) var(--ic-spring) 150ms; }
+.segmented button.is-picked svg[data-ic='terminal'] .p-arrow { animation: ic-arrow-r calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+
 @media (hover: hover) and (pointer: fine) {
-  .menu > button:hover .menu-icon[data-icon='play'] svg,
-  .btn:hover .btn-icon[data-icon='play'] svg { transform: translateX(2px) scale(1.08); }
+  :is(.menu > button, .btn, .icon-btn, .play-btn, .tag-chip, .tag-add, #tabs a, .segmented button):hover svg[data-ic='play'] .p-tri { animation: ic-play-tri calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn, .play-btn):hover svg[data-ic='pause'] .p-l { animation: ic-pause-l calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn, .play-btn):hover svg[data-ic='pause'] .p-r { animation: ic-pause-r calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='next'] .p-tri { animation: ic-next-tri calc(0.4s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='next'] .p-bar { animation: ic-next-bar calc(0.4s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='prev'] .p-tri { animation: ic-prev-tri calc(0.4s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='prev'] .p-bar { animation: ic-prev-bar calc(0.4s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='shuffle'] .p-a { animation: ic-shuf-a calc(0.46s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='shuffle'] .p-b { animation: ic-shuf-b calc(0.46s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='repeat'] .p-ring { animation: ic-rep-spin calc(0.56s * var(--ic-dur)) var(--ease); transform-origin: 12px 12px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='repeat'] .p-one { animation: ic-rep-one calc(0.48s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='volume'] .p-body { animation: ic-vol-body calc(0.4s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='volume'] .p-w1 { animation: ic-vol-wave calc(0.46s * var(--ic-dur)) var(--ease); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='volume'] .p-w2 { animation: ic-vol-wave calc(0.46s * var(--ic-dur)) var(--ease) 80ms; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='mute'] .p-body { animation: ic-mute-recoil calc(0.4s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='mute'] .p-x { animation: ic-mute-x calc(0.44s * var(--ic-dur)) var(--ic-spring); }
 
-  .menu > button:hover .menu-icon[data-icon='shuffle'] svg,
-  .btn:hover .btn-icon[data-icon='shuffle'] svg,
-  .icon-btn[data-icon='shuffle']:hover svg { animation: ic-shuffle 0.36s var(--ease); }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='grid'] .p-1 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 0ms; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='grid'] .p-2 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 55ms; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='grid'] .p-3 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 110ms; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='grid'] .p-4 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 165ms; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='pc'] .p-screen { animation: ic-pc-screen calc(0.46s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='pc'] .p-scan { animation: ic-pc-scan calc(0.55s * var(--ic-dur)) var(--ease); }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='appleMono'] { animation: ic-apple-box calc(0.44s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='appleMono'] .p-note { animation: ic-apple-note calc(0.52s * var(--ic-dur)) var(--ic-spring); transform-origin: 12px 14px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='youtubeMono'] .p-ring { animation: ic-yt-ring calc(0.48s * var(--ic-dur)) var(--ease); transform-origin: 12px 12px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='youtubeMono'] .p-tri { animation: ic-yt-play calc(0.42s * var(--ic-dur)) var(--ic-spring); transform-origin: 12px 12px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='spotifyMono'] .p-w1 { animation: ic-sp-wave calc(0.46s * var(--ic-dur)) var(--ic-spring) 0ms; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='spotifyMono'] .p-w2 { animation: ic-sp-wave calc(0.46s * var(--ic-dur)) var(--ic-spring) 75ms; }
+  :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='spotifyMono'] .p-w3 { animation: ic-sp-wave calc(0.46s * var(--ic-dur)) var(--ic-spring) 150ms; }
 
-  .menu > button:hover .menu-icon[data-icon='heart'] svg,
-  .menu > button:hover .menu-icon[data-icon='heartFilled'] svg,
-  .btn:hover .btn-icon[data-icon='heart'] svg,
-  .btn:hover .btn-icon[data-icon='heartFilled'] svg,
-  .icon-btn[data-icon='heart']:hover svg,
-  .icon-btn[data-icon='heartFilled']:hover svg { animation: ic-heart 0.42s var(--ease) forwards; }
+  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k1 { animation: ic-settings-k1 calc(0.58s * var(--ic-dur)) var(--ic-spring); }
+  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k2 { animation: ic-settings-k2 calc(0.58s * var(--ic-dur)) var(--ic-spring) 40ms; }
+  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k3 { animation: ic-settings-k3 calc(0.58s * var(--ic-dur)) var(--ic-spring) 80ms; }
+  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic^='home'] .p-body { animation: ic-home-roof calc(0.46s * var(--ic-dur)) var(--ic-spring); }
+  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic='home'] .p-door { animation: ic-home-door calc(0.46s * var(--ic-dur)) var(--ic-spring); transform-origin: bottom; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='search'] .p-lens,
+  #bar .search:not(:focus-within):not(:has(input:not(:placeholder-shown))):hover svg[data-ic='search'] .p-lens { animation: ic-search-pan calc(0.58s * var(--ic-dur)) var(--ic-spring); transform-origin: 11px 11px; transform-box: view-box; }
+  :is(#tabs a, .menu > button, .btn, .icon-btn):hover svg[data-ic^='users'] .p-back { animation: ic-users-peek calc(0.48s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='listMusic'] .p-note { animation: ic-list-music calc(0.46s * var(--ic-dur)) var(--ic-spring); }
 
-  .menu > button:hover .menu-icon[data-icon='plus'] svg,
-  .btn:hover .btn-icon[data-icon='plus'] svg,
-  .tag-chip:hover .tag-add-icon[data-icon='plus'] svg,
-  .tag-add:hover .tag-add-icon[data-icon='plus'] svg { transform: rotate(90deg) scale(1.08); }
-
-  .menu > button:hover .menu-icon[data-icon='listPlus'] svg,
-  .btn:hover .btn-icon[data-icon='listPlus'] svg { transform: translateX(2px) scale(1.08); }
-
-  .menu > button:hover .menu-icon[data-icon='listStart'] svg { transform: translateX(2.5px); }
-  .menu > button:hover .menu-icon[data-icon='listEnd'] svg { transform: translateY(2px); }
-
-  .menu > button:hover .menu-icon[data-icon='pin'] svg,
-  .icon-btn[data-icon='pin']:hover svg { transform: rotate(-22deg) translateY(-1px); }
-
-  .menu > button:hover .menu-icon[data-icon='tag'] svg { transform: rotate(-16deg) scale(1.06); }
-
-  .menu > button:hover .menu-icon[data-icon='pen'] svg,
-  .tag-chip:hover .tag-add-icon[data-icon='pen'] svg,
-  .tag-add:hover .tag-add-icon[data-icon='pen'] svg,
-  .icon-btn[data-icon='pen']:hover svg { transform: rotate(-14deg) translate(1px, -1px); }
-
-  .menu > button:hover .menu-icon[data-icon='trash'] svg,
-  .btn:hover .btn-icon[data-icon='trash'] svg { animation: ic-trash 0.36s var(--ease); }
-
-  .menu > button:hover .menu-icon[data-icon='copy'] svg { transform: translate(1.5px, -1.5px); }
-
-  .menu > button:hover .menu-icon[data-icon='share'] svg,
-  .icon-btn[data-icon='share']:hover svg { transform: translateY(-2.5px); }
-
-  .menu > button:hover .menu-icon[data-icon='eye'] svg { transform: scale(1.14); }
-  .menu > button:hover .menu-icon[data-icon='disc'] svg { transform: rotate(90deg); }
-  .menu > button:hover .menu-icon[data-icon='user'] svg { transform: translateY(-1.5px) scale(1.06); }
-
-  .menu > button:hover .menu-icon[data-icon='bookmark'] svg,
-  .menu > button:hover .menu-icon[data-icon='saved'] svg,
-  .btn:hover .btn-icon[data-icon='bookmark'] svg,
-  .btn:hover .btn-icon[data-icon='saved'] svg { transform: translateY(-2px) scale(1.08); }
-
-  .menu > button:hover .menu-icon[data-icon='refresh'] svg,
-  .btn:hover .btn-icon[data-icon='refresh'] svg { transform: rotate(180deg); }
-
-  .icon-btn[data-icon='lyrics']:hover svg { transform: translateY(-1.5px) scale(1.06); }
-  .icon-btn[data-icon='mini']:hover svg,
-  .icon-btn[data-icon='expand']:hover svg { transform: scale(1.1); }
-  .icon-btn[data-icon='settings']:hover svg { transform: scale(1.08); }
-  .icon-btn[data-icon='more']:hover svg { transform: scale(1.12); }
-  .segmented.is-icons button:hover .seg-icon svg { transform: scale(1.1); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='heart'] .p-h { animation: ic-heart calc(0.58s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='heart'] .p-ring { animation: ic-heart-ring calc(0.58s * var(--ic-dur)) var(--ease); transform-origin: 12px 12px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='trash'] .p-lid { animation: ic-trash-lid calc(0.58s * var(--ic-dur)) var(--ic-spring); transform-origin: 4px 6px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='trash'] .p-bin { animation: ic-trash-bin calc(0.58s * var(--ic-dur)) var(--ic-spring); transform-origin: 12px 20px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='lyrics'] .p-l1 { animation: ic-lyrics-line calc(0.5s * var(--ic-dur)) var(--ease) 0ms; transform-origin: left; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='lyrics'] .p-l2 { animation: ic-lyrics-line calc(0.5s * var(--ic-dur)) var(--ease) 90ms; transform-origin: left; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='lyrics'] .p-l3 { animation: ic-lyrics-line calc(0.5s * var(--ic-dur)) var(--ease) 180ms; transform-origin: left; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='refresh'] .p-spin { animation: ic-refresh-spin calc(0.62s * var(--ic-dur)) var(--ease); transform-origin: 12px 12px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='pin'] .p-all { animation: ic-pin-drop calc(0.48s * var(--ic-dur)) var(--ic-spring); transform-origin: 12px 22px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='tag'] .p-all { animation: ic-tag-swing calc(0.62s * var(--ic-dur)) var(--ease); transform-origin: 7.5px 7.5px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='share'] .p-arrow { animation: ic-share-up calc(0.48s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='download'] .p-arrow { animation: ic-dl-down calc(0.48s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='download'] .p-tray { animation: ic-dl-tray calc(0.48s * var(--ic-dur)) var(--ic-spring); transform-origin: bottom; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='copy'] .p-front { animation: ic-copy-sheet calc(0.46s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn, .tag-chip, .tag-add):hover svg[data-ic='pen'] .p-all { animation: ic-pen-write calc(0.56s * var(--ic-dur)) var(--ease); transform-origin: 4px 20px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='bookmark'] .p-all,
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='saved'] .p-all { animation: ic-bm-pull calc(0.44s * var(--ic-dur)) var(--ic-spring); transform-origin: top; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='folder'] .p-all { animation: ic-folder-open calc(0.48s * var(--ic-dur)) var(--ic-spring); transform-origin: bottom left; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='disc'] .p-disc { animation: ic-disc-spin calc(0.9s * var(--ic-dur)) var(--ease); transform-origin: 12px 12px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='eye'] .p-all { animation: ic-eye-blink calc(0.46s * var(--ic-dur)) var(--ease); transform-origin: 12px 12px; transform-box: view-box; }
+  :is(.menu > button, .btn, .icon-btn, .tag-chip, .tag-add):hover svg[data-ic='plus'] .p-plus,
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='listPlus'] .p-plus { animation: ic-plus-turn calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='listStart'] .p-arrow { animation: ic-arrow-r calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='listEnd'] .p-arrow { animation: ic-arrow-d calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='mini'] .p-pip { animation: ic-mini-pip calc(0.46s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='expand'] .p-a { animation: ic-expand-a calc(0.44s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='expand'] .p-b { animation: ic-expand-b calc(0.44s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='more'] .p-d1 { animation: ic-dot-wave calc(0.42s * var(--ic-dur)) var(--ic-spring) 0ms; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='more'] .p-d2 { animation: ic-dot-wave calc(0.42s * var(--ic-dur)) var(--ic-spring) 70ms; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='more'] .p-d3 { animation: ic-dot-wave calc(0.42s * var(--ic-dur)) var(--ic-spring) 140ms; }
+  :is(.menu > button, .btn, .icon-btn, .search-close):hover svg[data-ic='close'] .p-x { animation: ic-close-x calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='back'] .p-all { animation: ic-back-nudge calc(0.4s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='note'] .p-all { animation: ic-note-bounce calc(0.48s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='terminal'] .p-arrow { animation: ic-arrow-r calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='palette'] .p-d1 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 0ms; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='palette'] .p-d2 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 60ms; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='palette'] .p-d3 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 120ms; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='palette'] .p-d4 { animation: ic-grid-pop calc(0.42s * var(--ic-dur)) var(--ic-spring) 180ms; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='database'] .p-d1 { animation: ic-db-pulse calc(0.46s * var(--ic-dur)) var(--ic-spring) 0ms; }
+  :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='database'] .p-d2 { animation: ic-db-pulse calc(0.46s * var(--ic-dur)) var(--ic-spring) 70ms; }
+}
+@media (prefers-reduced-motion: reduce) {
+  svg[data-ic], svg[data-ic] * { animation: none !important; transition: none !important; }
 }
 
 /* Likes & custom Tint playlists */
@@ -1913,12 +2119,8 @@ body.is-dragging-playlist .tag-chip[data-tag] { border-color: color-mix(in oklab
   #bar { gap: 4px; padding: 0 12px 0 8px; }
   #tabs a { padding: 8px 9px; }
   #b-back.is-gone { margin-right: -4px; }
-  /* The search box folds down to its icon, and opens out again while it is in use. */
-  .search { flex: 0 0 36px; min-width: 36px; }
-  .search input { padding-right: 0; cursor: pointer; }
-  .search input::placeholder { color: transparent; }
-  .search:focus-within, .search:has(input:not(:placeholder-shown)) { flex-basis: 200px; min-width: 140px; }
-  .search:focus-within input { padding-right: 12px; cursor: text; }
+  /* The search box stays compact on narrower panes when opened. */
+  .search:focus-within, .search:has(input:not(:placeholder-shown)) { flex-basis: 200px; width: 200px; min-width: 140px; }
 }
 
 @container browse (max-width: 560px) {

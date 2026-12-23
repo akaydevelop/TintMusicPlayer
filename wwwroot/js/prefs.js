@@ -8,7 +8,7 @@ export const prefs = {
   coverBackdrop: false,
   handleLinks: false,
   handleAppLinks: false,
-  apple: { teamId: '', keyId: '', hasKey: false, hasToken: false, useWeb: false },
+  apple: { enabled: true, teamId: '', keyId: '', hasKey: false, hasToken: false, useWeb: false },
   discord: { enabled: false, appId: '' },
   youtube: false,
   youtubePlayer: 'page', // page | ytdlp

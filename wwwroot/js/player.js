@@ -298,7 +298,7 @@ function launch(my, track, autoplay, from, buffered) {
   engine = 'apple';
   const music = apple.instance();
   if (!music) {
-    fail(my, 'Connect Apple Music in Settings to play this song.');
+    fail(my, apple.isEnabled() ? 'Connect Apple Music in Settings to play this song.' : 'Apple Music is turned off in Settings.');
     return;
   }
   wireApple(music);

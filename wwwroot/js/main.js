@@ -201,6 +201,7 @@ function initBar() {
   initJamMenu();
   $('b-settings').innerHTML = iconPair('settings');
   $('search-icon').innerHTML = icon('search');
+  $('search-close').innerHTML = icon('close');
 
   $('b-back').addEventListener('click', () => history.back());
   $('b-mini').addEventListener('click', () => post('/api/mini', { on: true }).catch(() => {}));
@@ -221,10 +222,19 @@ function initBar() {
     if (location.hash.startsWith('#/search')) location.replace(target);
     else location.hash = target;
   }, 260);
+  const closeSearch = () => {
+    const hadQuery = !!searchBox.value.trim();
+    const onSearch = location.hash.startsWith('#/search');
+    searchBox.value = '';
+    searchBox.blur();
+    if (hadQuery || onSearch) search();
+  };
   searchBox.addEventListener('input', search);
   searchBox.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { searchBox.value = ''; searchBox.blur(); search(); }
+    if (e.key === 'Escape') { e.preventDefault(); closeSearch(); }
   });
+  $('search-close').addEventListener('mousedown', (e) => e.preventDefault());
+  $('search-close').addEventListener('click', (e) => { e.preventDefault(); closeSearch(); });
 }
 
 /** Unwraps tint:// links and routes Spotify, YouTube Music, or Apple Music URLs into the right Tint page. */

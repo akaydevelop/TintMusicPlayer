@@ -22,7 +22,7 @@ import { get, post } from './api.js';
 import { prefs, save as savePrefs } from './prefs.js';
 import { LANGUAGES, lyricsFor, translationOf } from './lyrics.js';
 import { hasJapanese, romanize } from './romaji.js';
-import { profile as artistProfile, artistHref } from './artist.js';
+import { profile as artistProfile, artistHref, similarCard, similarProfile } from './artist.js';
 import { togetherView } from './together-view.js';
 
 const ROW = 52;
@@ -45,6 +45,12 @@ const segMemory = new Map();
 
 function segmented(label, options, value, onPick, { iconsOnly = false } = {}) {
   const pill = h('span', { class: 'seg-pill', 'aria-hidden': 'true' });
+  const initial = segMemory.get(label);
+  if (initial?.width && Date.now() - initial.at < 1500) {
+    pill.classList.add('no-slide', 'is-on');
+    pill.style.width = `${initial.width}px`;
+    pill.style.translate = `${initial.left}px 0`;
+  }
   // An option can carry a problem (a library that didn't load): it gets a dot, and says why on hover.
   const btns = options.map(([id, text, glyph, problem]) => h('button', {
     type: 'button',
@@ -53,8 +59,15 @@ function segmented(label, options, value, onPick, { iconsOnly = false } = {}) {
     'aria-label': iconsOnly ? (problem ? `${text}: ${problem}` : text) : null,
     title: iconsOnly ? (problem ? `${text} didn't answer: ${problem}` : text) : null,
     onclick: () => {
+      const pillRect = pill.getBoundingClientRect();
+      const wrapRect = wrap.getBoundingClientRect();
+      const scale = wrap.offsetWidth ? wrapRect.width / wrap.offsetWidth : 1;
       const cur = wrap.querySelector("button[aria-pressed='true']");
-      if (cur) segMemory.set(label, { left: cur.offsetLeft, width: cur.offsetWidth });
+      if (pill.classList.contains('is-on') && pillRect.width) {
+        segMemory.set(label, { left: (pillRect.left - wrapRect.left) / scale, width: pillRect.width / scale, at: Date.now() });
+      } else if (cur) {
+        segMemory.set(label, { left: cur.offsetLeft, width: cur.offsetWidth, at: Date.now() });
+      }
       onPick(id);
     },
   },
@@ -62,36 +75,65 @@ function segmented(label, options, value, onPick, { iconsOnly = false } = {}) {
     !iconsOnly && text));
   const wrap = h('div', { class: 'segmented' + (iconsOnly ? ' is-icons' : ''), role: 'group', 'aria-label': label }, pill, ...btns);
 
+  let placed = null;
+  let sliding = false;
+  let slideTimer = 0;
+
   function place(animate) {
     const active = wrap.querySelector("button[aria-pressed='true']");
-    if (!active || !wrap.isConnected) return;
+    if (!active || !wrap.isConnected) return false;
     const to = { left: active.offsetLeft, width: active.offsetWidth };
-    if (!to.width) return;
-    const from = animate ? segMemory.get(label) : null;
-    if (animate) segMemory.delete(label);
-    if (from && (from.left !== to.left || from.width !== to.width) && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
-      pill.classList.add('no-slide');
+    if (!to.width) return false;
+    if (!animate) {
+      // Ignore ResizeObserver echoes that don't actually move the pill or fire mid-slide.
+      if (sliding || (placed && Math.abs(placed.left - to.left) <= 0.5 && Math.abs(placed.width - to.width) <= 0.5)) return true;
+      pill.classList.add('no-slide', 'is-on');
+      pill.style.width = `${to.width}px`;
+      pill.style.translate = `${to.left}px 0`;
+      placed = to;
+      requestAnimationFrame(() => pill.classList.remove('no-slide'));
+      return true;
+    }
+    const from = segMemory.get(label);
+    segMemory.delete(label);
+    const fresh = from && Date.now() - from.at < 1500;
+    const shouldSlide = fresh && (Math.abs(from.left - to.left) > 0.5 || Math.abs(from.width - to.width) > 0.5)
+      && !matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (shouldSlide) {
+      sliding = true;
+      pill.classList.add('no-slide', 'is-on');
       pill.style.width = `${from.width}px`;
       pill.style.translate = `${from.left}px 0`;
-      pill.classList.add('is-on');
-      void pill.offsetWidth;
-      pill.classList.remove('no-slide');
+      placed = to;
+      active.classList.add('is-picked');
+      // Commit the start frame before removing no-slide so ResizeObserver can't snap the pill.
+      requestAnimationFrame(() => {
+        if (!wrap.isConnected) return;
+        void pill.offsetWidth;
+        pill.classList.remove('no-slide');
+        pill.style.width = `${to.width}px`;
+        pill.style.translate = `${to.left}px 0`;
+        clearTimeout(slideTimer);
+        slideTimer = setTimeout(() => { sliding = false; }, 440);
+        pill.addEventListener('transitionend', () => { sliding = false; clearTimeout(slideTimer); }, { once: true });
+      });
     } else {
-      pill.classList.add('no-slide');
-      pill.classList.add('is-on');
+      pill.classList.add('no-slide', 'is-on');
+      pill.style.width = `${to.width}px`;
+      pill.style.translate = `${to.left}px 0`;
+      placed = to;
+      requestAnimationFrame(() => pill.classList.remove('no-slide'));
     }
-    pill.style.width = `${to.width}px`;
-    pill.style.translate = `${to.left}px 0`;
-    if (pill.classList.contains('no-slide')) requestAnimationFrame(() => pill.classList.remove('no-slide'));
+    return true;
   }
 
-  // Place as soon as connected (avoiding a frame-0 flash) and re-sync if layout/fonts settle.
-  queueMicrotask(() => place(true));
-  requestAnimationFrame(() => { if (!pill.classList.contains('is-on')) place(true); });
+  // Wait until connected before consuming segMemory so layout observers can't snap the pill first.
+  const start = () => place(true);
+  queueMicrotask(() => { if (!start()) requestAnimationFrame(start); });
   if (typeof ResizeObserver !== 'undefined') {
     const ro = new ResizeObserver(() => {
       if (!wrap.isConnected) { ro.disconnect(); return; }
-      place(false);
+      place(!placed);
     });
     ro.observe(wrap);
   }
@@ -1440,6 +1482,10 @@ function songsView({ scroller }) {
 // ---- Playlists ----------------------------------------------------------------------------------
 
 function connectPrompt(title) {
+  if (!apple.isEnabled()) {
+    return emptyState(title, 'Apple Music is turned off in Settings.',
+      linkButton('Open Settings', '#/settings/apple', 'primary'));
+  }
   const status = apple.getStatus();
   if (status === 'ready') {
     return emptyState(title, 'Sign in with the Apple Account that has your Apple Music subscription.',
@@ -2135,13 +2181,13 @@ function tintPlaylistView({ scroller, params }) {
 
 /**
  * One artist page, whichever service it was opened from, or this PC (artist.js puts it together).
- * The discography is Apple Music's when Apple Music is set up; YouTube Music's otherwise.
+ * Similar artist cards use the main service selected when the link opens.
  */
 function artistView(kind) {
   return ({ scroller, params }) => {
     const ref = kind === 'a' ? { apple: params[0] } : kind === 'y' ? { youtube: params[0] } : kind === 's' ? { spotify: params[0] } : { name: params[0] };
     if (youtube.isReady()) youtube.warm();
-    return asyncView(() => artistProfile(ref), (artist) => {
+    return asyncView(() => kind === 'similar' ? similarProfile(params) : artistProfile(ref), (artist) => {
       const parts = [];
       const songList = (tracks) => { const list = trackList(scroller, tracks); parts.push(list); return list.el; };
       const top = artist.songs.slice(0, 10);
@@ -2154,9 +2200,9 @@ function artistView(kind) {
         !top.length && mine.songs.length ? section(mine.albums.length ? 'Songs on this PC' : 'On this PC', songList(mine.songs)) : null,
         ...artist.sections.filter(([, items]) => items.length)
           .map(([title, items]) => shelf(title, items)),
-        artist.similar.length ? shelf('Similar artists', artist.similar) : null,
+        artist.similar.length ? shelf('Similar artists', artist.similar.map(similarCard)) : null,
       ].filter(Boolean);
-      if (nodes.length === 1) nodes.push(emptyState('Nothing by this artist yet', kind === 'l'
+      if (nodes.length === 1) nodes.push(emptyState('Nothing by this artist yet', kind === 'l' || (kind === 'similar' && prefs.mainService === 'pc')
         ? 'Nothing by this artist is on this PC any more.'
         : 'No connected streaming service lists anything by this artist.'));
       const from = [artist.from.apple && 'Apple Music', artist.from.spotify && 'Spotify', artist.from.youtube && 'YouTube Music'].filter(Boolean);
@@ -2497,7 +2543,8 @@ function spotifyPicker(state) {
   const label = () => fill(start, h('span', { class: 'btn-icon', icon: 'search' }), `Find the songs on ${SERVICE_NAMES[state.prefer]}`);
   label();
   const notes = {
-    apple: !ready.apple ? 'Set up Apple Music in Settings to use it.'
+    apple: !apple.isEnabled() ? 'Switch on Apple Music in Settings to use it.'
+      : !ready.apple ? 'Set up Apple Music in Settings to use it.'
       : ready.youtube ? 'Songs it lacks are looked for on YouTube Music.' : 'Each song is looked for in its catalog.',
     youtube: !ready.youtube ? 'Switch on YouTube Music in Settings to use it.'
       : ready.apple ? 'Songs it lacks are looked for on Apple Music.' : 'Each song is looked for in its catalog.',
@@ -2561,7 +2608,7 @@ function reopen(href) {
 }
 
 async function refreshFromService(saved) {
-  if (saved.source === 'apple' && !apple.instance()) throw new Error('Set up Apple Music in Settings to refresh this playlist.');
+  if (saved.source === 'apple' && !apple.instance()) throw new Error(apple.isEnabled() ? 'Set up Apple Music in Settings to refresh this playlist.' : 'Apple Music is turned off in Settings.');
   if (saved.source === 'spotify' && !spotify.isSignedIn()) throw new Error('Sign in to Spotify in Settings to refresh this playlist.');
   const live = await (saved.source === 'apple' ? apple.playlist(saved.id) : saved.source === 'spotify' ? spotify.playlist(saved.id) : youtube.playlist(saved.id));
   const before = new Set(saved.tracks.map((t) => t.id));
@@ -2669,7 +2716,7 @@ function welcomeView() {
     busy = true;
     ready();
     try {
-      await savePrefs({ mainService: choice, welcomed: true, ...(choice === 'youtube' ? { youtube: true } : {}), ...(choice === 'spotify' ? { spotifyEnabled: true } : {}) });
+      await savePrefs({ mainService: choice, welcomed: true, ...(choice === 'apple' ? { appleEnabled: true } : {}), ...(choice === 'youtube' ? { youtube: true } : {}), ...(choice === 'spotify' ? { spotifyEnabled: true } : {}) });
     } catch {
       busy = false;
       ready();
@@ -3166,6 +3213,7 @@ function settingsView({ scroller, params } = {}) {
   let explicitHelpOpen = false;
 
   function appleSection() {
+    const enabled = apple.isEnabled();
     const status = apple.getStatus();
     const signedIn = apple.isSignedIn();
     const ownKey = prefs.apple.hasToken || (prefs.apple.hasKey && prefs.apple.teamId && prefs.apple.keyId);
@@ -3176,9 +3224,29 @@ function settingsView({ scroller, params } = {}) {
       location.reload();
     };
     const via = prefs.apple.useWeb && !ownKey ? " Using the web player's token." : '';
+    const toggleRow = setRow('Search & play from Apple Music',
+      'Include your Apple Music library in Home, Albums, Songs, Playlists and Search.',
+      toggleSwitch(enabled, async (e) => {
+        await savePrefs({ appleEnabled: e.target.checked });
+        await apple.init({ reuse: true });
+        draw();
+      }, { label: 'Search and play from Apple Music' }));
+
+    if (configured && !enabled) {
+      return setSec('apple', 'Apple Music', 'appleMono',
+        toggleRow,
+        apple.isAuthorized()
+          ? setRow('Account', 'Turned off. Signed in and ready when you switch it back on.' + via,
+            h('div', { class: 'set-inline-actions' },
+              button('Sign out', () => apple.signOut().catch((e) => toast(e?.message || String(e)))),
+              button('Remove setup', removeSetup)))
+          : setRow('Sign in', 'Apple Music is turned off. Your setup is saved so you can switch it back on anytime.' + via,
+            button('Remove setup', removeSetup)));
+    }
 
     if (signedIn) {
       return setSec('apple', 'Apple Music', 'appleMono',
+        toggleRow,
         setRow('Account', 'Signed in. Your library, playlists and the full catalog are ready to play.' + via,
           h('div', { class: 'set-inline-actions' },
             button('Sign out', () => apple.signOut().catch((e) => toast(e?.message || String(e)))),
@@ -3200,6 +3268,7 @@ function settingsView({ scroller, params } = {}) {
 
     if (configured && status === 'ready') {
       return setSec('apple', 'Apple Music', 'appleMono',
+        toggleRow,
         setRow('Sign in', 'Setup is done. Sign in with the Apple Account that has your subscription.' + via,
           h('div', { class: 'set-inline-actions' },
             button('Sign in to Apple Music', () => apple.signIn().catch((e) => toast(e?.message || 'Sign-in was cancelled.')), 'primary'),
@@ -3208,11 +3277,13 @@ function settingsView({ scroller, params } = {}) {
 
     if (configured && status === 'loading') {
       return setSec('apple', 'Apple Music', 'appleMono',
+        toggleRow,
         h('div', { class: 'set-row' }, loading('Connecting to Apple Music…')));
     }
 
     if (prefs.apple.useWeb && !ownKey) {
       return setSec('apple', 'Apple Music', 'appleMono',
+        toggleRow,
         h('div', { class: 'set-row is-stack' },
           h('p', { class: 'warn' }, apple.getProblem() || "Apple Music isn't connected."),
           h('div', { class: 'set-inline-actions' },
@@ -3233,7 +3304,7 @@ function settingsView({ scroller, params } = {}) {
           if (busy) return;
           busy = true;
           try {
-            await savePrefs({ appleUseWeb: true });
+            await savePrefs({ appleUseWeb: true, appleEnabled: true });
             await reconnect();
           } finally {
             busy = false;
@@ -3269,7 +3340,7 @@ function settingsView({ scroller, params } = {}) {
                 if (busy) return;
                 busy = true;
                 try {
-                  const changes = { appleTeamId: team.value, appleKeyId: key.value };
+                  const changes = { appleTeamId: team.value, appleKeyId: key.value, appleEnabled: true };
                   if (token.value.trim()) changes.appleToken = token.value;
                   await savePrefs(changes);
                   const ready = prefs.apple.hasToken || (prefs.apple.hasKey && prefs.apple.teamId && prefs.apple.keyId);
@@ -3836,6 +3907,7 @@ export const routes = {
   'album/a': appleAlbumView,
   'playlist/a': applePlaylistView,
   'artist/l': artistView('l'),
+  'artist/similar': artistView('similar'),
   'artist/a': artistView('a'),
   'album/y': youtubeAlbumView,
   'playlist/y': youtubePlaylistView,
