@@ -24,6 +24,7 @@ import { LANGUAGES, lyricsFor, translationOf } from './lyrics.js';
 import { hasJapanese, romanize } from './romaji.js';
 import { profile as artistProfile, artistHref, similarCard, similarProfile } from './artist.js';
 import { togetherView } from './together-view.js';
+import { fillMissingArt, matchStatus, sharePicks, makeMatch, moreLikedTracks } from './together.js';
 
 const ROW = 52;
 
@@ -2073,6 +2074,8 @@ function spotifyPlaylistView({ scroller, params }) {
 }
 
 /** A playlist made in Tint itself (unified Liked songs, custom playlists, or saved from Spotify): reacts live. */
+const artChecked = new Set();
+
 function tintPlaylistView({ scroller, params }) {
   const href = `#/playlist/t/${encodeURIComponent(params[0])}`;
   const isLikedPage = href === likes.LIKED_HREF;
@@ -2127,13 +2130,54 @@ function tintPlaylistView({ scroller, params }) {
       fill(el, emptyState('This playlist is no longer in Tint', 'It may have been deleted or cleared.', linkButton('Back to playlists', '#/playlists')));
       return;
     }
-    const isCustom = !playlist.from;
+    const isMatch = playlist.from?.kind === 'match' || playlist.title?.startsWith('Tint Match · ');
+    const isCustom = !playlist.from || isMatch;
     const tracks = playlist.tracks || [];
+    const missingArt = isCustom ? tracks.filter((t) => !t.art?.url && !t.artKey && t.source !== 'local') : [];
+    const artKey = `${href}|${spotify.isSignedIn() ? 1 : 0}|${apple.instance() ? 1 : 0}|${youtube.isReady() ? 1 : 0}`;
+    if (missingArt.length && !artChecked.has(artKey)) {
+      artChecked.add(artKey);
+      fillMissingArt(missingArt).then((artById) => {
+        if (artById?.size) collection.fillArt(href, artById);
+      }).catch(() => {});
+    }
     list = tracks.length ? trackList(scroller, tracks, { playlistHref: href }) : null;
     const length = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
     const from = playlist.from?.kind === 'spotify'
       ? `Made from a Spotify ${playlist.from.what === 'album' ? 'album' : 'playlist'}, with its songs found on ${SERVICE_NAMES[playlist.from.service] || 'Apple Music and YouTube Music'}.`
       : '';
+    let addingMore = false;
+    const addMoreBtn = isMatch
+      ? button('+ Add 10 more', async () => {
+        if (addingMore) return;
+        addingMore = true;
+        addMoreBtn.disabled = true;
+        try {
+          const st = matchStatus();
+          if (st.shared && st.names.length >= 2) {
+            if (st.canAddMore) await sharePicks(likes.merged().tracks, { more: true }).catch(() => 0);
+            const mix = await makeMatch();
+            const added = mix?.tracks?.length ? collection.addTracks(href, mix.tracks) : 0;
+            if (added) {
+              toast(`Added ${plural(added, 'song')} from the Jam Match.`);
+              return;
+            }
+          }
+          const extraTracks = await moreLikedTracks(likes.merged().tracks, tracks, 10);
+          if (!extraTracks.length) {
+            toast('No more new liked songs to add.');
+            return;
+          }
+          const added = collection.addTracks(href, extraTracks);
+          toast(added ? `Added ${plural(added, 'liked song')} to the Match.` : 'Those songs are already in this playlist.');
+        } catch (e) {
+          toast(e?.message || "Couldn't add more songs.");
+        } finally {
+          addingMore = false;
+          addMoreBtn.disabled = false;
+        }
+      })
+      : null;
     const extraMenu = isCustom
       ? (r) => [
         { icon: 'pen', label: 'Rename playlist…', run: () => renamePlaylistPanel(r.left, r.bottom + 4, playlist) },
@@ -2160,7 +2204,7 @@ function tintPlaylistView({ scroller, params }) {
         description: from,
         tracks,
         saveAs: playlist,
-        extra: playlist.from?.kind === 'spotify' && playlist.from.url ? refreshButton(href) : null,
+        extra: playlist.from?.kind === 'spotify' && playlist.from.url ? refreshButton(href) : addMoreBtn,
         extraMenu,
       }),
       list ? list.el : emptyState('This playlist is empty', 'Right-click any song or album and choose Add to playlist… to put songs here.'));

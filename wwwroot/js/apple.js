@@ -631,6 +631,22 @@ export async function isrcOf(appleId) {
   return res?.data?.[0]?.attributes?.isrc || null;
 }
 
+/** Fetches multiple catalog songs by ID (batching up to 50), returning a Map keyed by song ID. */
+export async function songs(ids) {
+  const unique = [...new Set((ids || []).filter((id) => /^\d+$/.test(id || '')))];
+  const out = new Map();
+  if (!instance()) return out;
+  for (let i = 0; i < unique.length; i += 50) {
+    const batch = unique.slice(i, i + 50);
+    const res = await call('/v1/catalog/{{storefrontId}}/songs', { ids: batch.join(',') }).catch(() => null);
+    for (const r of res?.data || []) {
+      const found = toSong(r);
+      if (found) out.set(r.id, found);
+    }
+  }
+  return out;
+}
+
 export async function findSong(song) {
   // A recording has the same ISRC on every service that lists it, so that is asked first.
   if (song.isrc) {

@@ -157,6 +157,7 @@ function jamQueue() {
   const api = runInNewContext(code + '\nsession.role = "host"; initTogether(); ({ session, guests, hostHears })', {
     player, structuredClone, prefs: { mainService: 'spotify' }, performance, onPrefs: noop,
     window: { addEventListener: noop }, toast: noop, youtube: { isReady: () => false },
+    update: { setBeforeRestart: noop }, localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
     apple: { isSignedIn: () => false }, spotify: { isSignedIn: () => true, getStatus: () => ({ premium: true }) },
   });
   const suggest = async (name, titles, mode = 'end') => {

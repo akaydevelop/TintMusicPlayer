@@ -94,7 +94,7 @@ export function togetherView({ params } = {}) {
   let joinsMove = false; // false on the first draw of a role, when the whole card arrives anyway
   let freshSong = null;  // a new song, until the next frame: a second draw straight after keeps its entrance
 
-  function people(list) {
+  function people(list, { canMakeHost = false } = {}) {
     const all = [...list, ...leaving.filter((p) => !list.some((q) => q.id === p.id))];
     if (!all.length) return h('p', { class: 'quiet tg-empty' }, 'No one has joined yet. Send them the invite.');
     return h('ul', { class: 'tg-people' }, all.map((p) => h('li', {
@@ -102,7 +102,8 @@ export function togetherView({ params } = {}) {
     },
       face(p, 'tg-avatar'),
       h('span', { class: 'tg-name' }, p.name, p.host && h('span', { class: 'tg-badge' }, 'Host')),
-      serviceMarks(p.services))));
+      serviceMarks(p.services),
+      canMakeHost && !p.host && !leaving.includes(p) && button('Make host', () => together.transferHost(p.id)))));
   }
 
   // Whose turn it is in Up next (or that songs play in order), and how to change it.
@@ -120,33 +121,46 @@ export function togetherView({ params } = {}) {
   }
 
   function matchSection() {
-    const { names, shared, busy } = together.matchStatus();
+    const { people: matchPeople, canAddMore, maxPerPerson, shared, busy } = together.matchStatus();
     async function share() {
       try {
         await together.sharePicks(shared ? [] : likes.merged().tracks);
         toast('Picks sent to the Jam.');
       } catch (e) { toast(e.message); }
     }
+    async function addMore() {
+      try {
+        const count = await together.sharePicks(likes.merged().tracks, { more: true });
+        if (count) toast(`Added ${count} more liked songs to the Match.`);
+      } catch (e) { toast(e.message); }
+    }
     async function save() {
       const mix = await together.makeMatch();
       if (!mix) return;
       if (!mix.tracks.length) return toast('No matching songs available on your services.');
-      const list = collection.createPlaylist(mix.title, mix.tracks);
+      const list = collection.createPlaylist(mix.title, mix.tracks, { from: { kind: 'match' } });
       toast(`Saved ${mix.tracks.length} of ${mix.total} songs in Tint.`);
       location.hash = list.href;
     }
+    const label = matchPeople.length
+      ? matchPeople.map((p) => `${p.name} (${p.count})`).join(' + ')
+      : 'Waiting for picks';
     return section('Tint Match', 'users',
-      row('Mix your liked songs', 'Share up to 10 random liked songs with everyone in this Jam. Anyone in the Jam can save them.',
-        button(shared ? 'Resend picks' : 'Share picks', share)),
-      row(names.length ? names.join(' + ') : 'Waiting for picks',
-        busy ? 'Finding songs on your services…' : shared && names.length >= 2
+      row('Mix your liked songs',
+        `Start with 10 random liked songs, then add 10 more anytime (up to ${maxPerPerson} each). Anyone in the Jam can save them.`,
+        h('div', { class: 'set-inline-actions' },
+          shared && canAddMore && button('+ Add 10 more', addMore),
+          button(shared ? 'Resend picks' : 'Share picks', share))),
+      row(label,
+        busy ? 'Finding songs on your services…' : shared && matchPeople.length >= 2
           ? 'Shared artists come first, then songs alternate. Save a playlist on this PC.'
           : 'You and at least one other listener need to share picks. Both need Tint Match.',
-        shared && names.length >= 2 && !busy && button('Save Match', save, 'primary')));
+        shared && matchPeople.length >= 2 && !busy && button('Save Match', save, 'primary')));
   }
 
   function hosting() {
     const { code } = together.session;
+    const nextName = together.nextHostName();
     // One line, so it survives being pasted into a single-line box (which drops line breaks).
     const invite = `Listen with me on Tint! Open ${linkFor(code)} or paste the code ${showCode(code)} into Tint's search box.`;
     return [
@@ -158,8 +172,15 @@ export function togetherView({ params } = {}) {
               button('Copy invite', () => copyText(invite, 'Invite copied. Send it to whoever you want to listen with.'), 'primary'),
               button('Copy code', () => copyText(showCode(code), 'Code copied')))),
           h('p', { class: 'tg-code', 'aria-label': 'Invite code' }, showCode(code))),
-        row('End Jam', 'Everyone stops following. Your music carries on.', button('End', () => together.leave()))),
-      section(`Listening (${together.session.people.length})`, 'user', h('div', { class: 'set-row is-stack' }, people(together.session.people))),
+        nextName
+          ? row('Leave Jam', `Passes hosting to ${nextName} so the music keeps going for everyone.`,
+            h('div', { class: 'set-inline-actions' },
+              button('Leave Jam', () => together.leave()),
+              button('End for everyone', () => together.leave({ endAll: true }), 'tg-danger')))
+          : row('End Jam', 'Everyone stops following. Your music carries on.',
+            button('End', () => together.leave({ endAll: true })))),
+      section(`Listening (${together.session.people.length})`, 'user',
+        h('div', { class: 'set-row is-stack' }, people(together.session.people, { canMakeHost: true }))),
       turns(),
       matchSection(),
     ];

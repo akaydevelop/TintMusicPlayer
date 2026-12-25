@@ -507,6 +507,30 @@ export async function track(id) {
   return toTrack(data);
 }
 
+/** Fetches multiple Spotify tracks by ID (batching up to 50), returning a Map keyed by requested ID. */
+export async function tracks(ids) {
+  const unique = [...new Set((ids || []).filter(Boolean))];
+  const out = new Map();
+  for (let i = 0; i < unique.length; i += 50) {
+    const batch = unique.slice(i, i + 50);
+    const data = await api(`/tracks?ids=${batch.map(encodeURIComponent).join(',')}`).catch(() => null);
+    if (Array.isArray(data?.tracks)) {
+      batch.forEach((id, idx) => {
+        const found = toTrack(data.tracks[idx]);
+        if (found) out.set(id, found);
+      });
+    } else {
+      for (let j = 0; j < batch.length; j += 3) {
+        await Promise.all(batch.slice(j, j + 3).map(async (id) => {
+          const found = await track(id).catch(() => null);
+          if (found) out.set(id, found);
+        }));
+      }
+    }
+  }
+  return out;
+}
+
 export async function album(id) {
   const data = await api(`/albums/${encodeURIComponent(id)}`);
   const firstPage = data.tracks?.items || [];

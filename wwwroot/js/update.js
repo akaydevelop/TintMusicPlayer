@@ -14,6 +14,8 @@ let polling = null;
 // The notice put away with "Later": which version and state, and until when. Settings still shows it.
 let putAway = readLater();
 const listeners = new Set();
+let beforeRestart = null;
+export const setBeforeRestart = (fn) => { beforeRestart = fn; };
 
 export const getStatus = () => status;
 export const onChange = (fn) => listeners.add(fn);
@@ -61,9 +63,13 @@ export async function download() {
 }
 
 export async function restart() {
+  const cancel = beforeRestart?.();
   const next = await post('/api/update/restart').catch(() => null);
   set(next);
-  if (next?.state === 'failed') toast(next.error, { ms: 8000 });
+  if (!next || next.state === 'failed') {
+    cancel?.();
+    if (next?.state === 'failed') toast(next.error, { ms: 8000 });
+  }
 }
 
 export const openNotes = () => status?.page && post('/api/open', { url: status.page });

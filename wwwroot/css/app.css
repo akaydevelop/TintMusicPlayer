@@ -2385,6 +2385,9 @@ body.is-following :is(.q-remove, #b-clear) { display: none; }
 .jam-actions .btn { flex: 1; justify-content: center; height: 34px; }
 
 /* Taking turns on the Jam page. */
+.tg-people .btn { flex: none; height: 28px; padding: 0 11px; font-size: 12px; }
+.btn.tg-danger { color: #ff6b5b; border-color: color-mix(in oklab, #ff6b5b 42%, transparent); background: color-mix(in oklab, #ff6b5b 12%, transparent); }
+.btn.tg-danger:hover { background: color-mix(in oklab, #ff6b5b 22%, transparent); }
 .tg-turns { display: flex; flex-wrap: wrap; gap: 8px; }
 .tg-turn { display: inline-flex; align-items: center; gap: 7px; padding: 4px 12px 4px 4px; border-radius: 999px; background: var(--hover); font-size: 13px; font-weight: 600; transition: background-color 0.3s var(--ease), color 0.3s var(--ease); }
 .tg-turn.is-up { background: var(--accent); color: var(--on-accent); }

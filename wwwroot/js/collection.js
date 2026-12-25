@@ -105,7 +105,7 @@ export function customPlaylists() {
 }
 
 /** Creates a new custom Tint playlist with optional initial tracks. */
-export function createPlaylist(title, tracks = []) {
+export function createPlaylist(title, tracks = [], { from = null } = {}) {
   const clean = String(title || '').trim().slice(0, 80);
   if (!clean) return null;
   const id = 'custom-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 5);
@@ -115,8 +115,9 @@ export function createPlaylist(title, tracks = []) {
   const item = {
     id, source: 'tint', href,
     title: clean, artist: 'Playlist in Tint',
-    art: list[0]?.art || null,
+    art: list.find((t) => t.art?.url)?.art || null,
     tracks: list, pinned: false, tags: [], savedAt: Date.now(),
+    ...(from ? { from } : {}),
   };
   state.items.push(item);
   changed();
@@ -130,6 +131,27 @@ export function renamePlaylist(href, title) {
   item.title = clean;
   changed();
   return true;
+}
+
+/** Backfills missing cover artwork on a saved playlist's tracks (and header cover). */
+export function fillArt(href, artById) {
+  const item = find(href);
+  if (!item || !artById?.size) return false;
+  let updated = false;
+  for (const track of item.tracks || []) {
+    const art = artById.get(track.id);
+    if (!track.art?.url && art?.url) {
+      track.art = art;
+      updated = true;
+    }
+  }
+  const firstArt = item.tracks?.find((t) => t.art?.url)?.art || null;
+  if (!item.art?.url && firstArt) {
+    item.art = firstArt;
+    updated = true;
+  }
+  if (updated) changed();
+  return updated;
 }
 
 export function hasTrack(href, track) {
@@ -151,7 +173,7 @@ export function addTracks(href, tracks) {
   }
   if (!added.length) return 0;
   item.tracks = [...(item.tracks || []), ...added];
-  if (!item.art && item.href !== LIKED_HREF) item.art = added[0].art || null;
+  if (!item.art?.url && item.href !== LIKED_HREF) item.art = added.find((t) => t.art?.url)?.art || null;
   item.savedAt = Date.now();
   changed();
   return added.length;

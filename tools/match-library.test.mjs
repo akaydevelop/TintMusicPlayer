@@ -95,6 +95,211 @@ test('resending reuses the same ten picks and does not expose additional likes',
   assert.deepEqual(a.sent[0], a.sent[1]);
 });
 
+test('Tint Match restores covers for direct-ID tracks without sending art over the wire', async () => {
+  const sent = [];
+  const artUrl = id => ({ url: `https://covers.example/${id}.jpg` });
+  const spotify = {
+    isSignedIn: () => true, isReady: () => true, getStatus: () => ({ user: 'h', premium: true }),
+    findSong: async () => null,
+    tracks: async ids => new Map(ids.map(id => [id, { art: artUrl('sp-' + id) }])),
+  };
+  const apple = {
+    isSignedIn: () => true, isReady: () => true, instance: () => true,
+    findSong: async () => null,
+    songs: async ids => new Map(ids.map(id => [id, { art: artUrl('ap-' + id) }])),
+  };
+  const youtube = {
+    isSignedIn: () => true, isReady: () => true,
+    findSong: async () => null,
+    fromLink: async id => ({ art: artUrl('yt-' + id) }),
+  };
+  const api = runInNewContext(source('together') + `
+    room = transport;
+    session.role = 'host';
+    hostId = 'h';
+    session.people = [{ id: 'g', name: 'guest' }];
+    ({ sharePicks, receivePicks, makeMatch, fillMissingArt })`, {
+    performance, structuredClone, clearInterval,
+    transport: { me: 'h', send: async msg => sent.push(msg), close: noop },
+    prefs: { mainService: 'spotify' }, spotify, apple, youtube,
+    local: { tracks: [] },
+    document: { body: { classList: { remove: noop } } },
+  });
+  const spId1 = '4uLU6hMCjMI75M1A2tKUQC';
+  await api.sharePicks([
+    { id: 's:' + spId1, source: 'spotify', spotifyId: spId1, title: 'Direct SP', artist: 'A', art: { url: 'https://private/sp1' } },
+  ]);
+  assert.equal(sent[0].songs[0].art, undefined);
+  api.receivePicks({
+    songs: [
+      { key: 'a:1234567890', from: 'apple', apple: '1234567890', title: 'Direct AP', artist: 'B', art: null },
+      { key: 'y:dQw4w9WgXcQ', from: 'youtube', youtube: 'dQw4w9WgXcQ', title: 'Direct YT', artist: 'C', art: null },
+    ],
+  }, 'g');
+  const mix = await api.makeMatch();
+  assert.equal(mix.tracks.length, 1);
+  assert.equal(mix.tracks[0].art.url, `https://covers.example/sp-${spId1}.jpg`);
+
+  // Direct backfill for an already-saved playlist must NOT mutate before returning Map
+  const savedTracks = [
+    { id: 's:sp2', source: 'spotify', spotifyId: 'sp2', art: null },
+    { id: 'a:456', source: 'apple', appleId: '456', art: null },
+    { id: 'y:yt2', source: 'youtube', youtubeId: 'yt2', art: null },
+  ];
+  const map = await api.fillMissingArt(savedTracks);
+  assert.equal(savedTracks[0].art, null);
+  assert.equal(map.get('s:sp2').url, 'https://covers.example/sp-sp2.jpg');
+  assert.equal(map.get('a:456').url, 'https://covers.example/ap-456.jpg');
+  assert.equal(map.get('y:yt2').url, 'https://covers.example/yt-yt2.jpg');
+});
+
+test('collection.fillArt updates tracks, header cover and notifies listeners', () => {
+  let changes = 0;
+  const api = runInNewContext(source('collection') + '\n({ createPlaylist, fillArt, find, onChange })', {
+    post: async () => ({}), get: async () => ({}),
+  });
+  api.onChange(() => changes++);
+  const list = api.createPlaylist('Tint Match · A + B', [
+    { id: 's:1', source: 'spotify', spotifyId: '1', title: 'One', artist: 'A', art: null },
+    { id: 's:2', source: 'spotify', spotifyId: '2', title: 'Two', artist: 'B', art: null },
+  ]);
+  assert.equal(list.art, null);
+  const before = changes;
+  const map = new Map([['s:2', { url: 'https://covers.example/two.jpg' }]]);
+  assert.equal(api.fillArt(list.href, map), true);
+  const updated = api.find(list.href);
+  assert.equal(updated.tracks[1].art.url, 'https://covers.example/two.jpg');
+  assert.equal(updated.art.url, 'https://covers.example/two.jpg');
+  assert.equal(changes, before + 1);
+  // Second run with same map is a no-op
+  assert.equal(api.fillArt(list.href, map), false);
+});
+
+test('Tint Match supports + Add 10 more up to 50 per person and mixes past 50', async () => {
+  const sent = [];
+  const makePool = (prefix, count) => Array.from({ length: count }, (_, i) => ({
+    id: `s:${prefix}${i}`, source: 'spotify', title: `${prefix} ${i}`, artist: `${prefix} Artist ${i}`, playable: true,
+  }));
+  const service = s => ({
+    isSignedIn: () => true, isReady: () => true, getStatus: () => ({ user: 'h', premium: true }),
+    findSong: async t => ({ ...t, source: s, id: `${s}:${t.title}` }),
+  });
+  const api = runInNewContext(source('together') + `
+    room = transport;
+    session.role = 'host';
+    hostId = 'h';
+    session.people = [{ id: 'g', name: 'Lunnyy', services: ['spotify'] }];
+    ({ sharePicks, receivePicks, matchStatus, makeMatch, moreLikedTracks })`, {
+    performance, structuredClone, clearInterval, setInterval, setTimeout, clearTimeout,
+    transport: { me: 'h', send: async msg => sent.push(msg), close: noop },
+    prefs: { mainService: 'spotify' }, spotify: service('spotify'), apple: service('apple'), youtube: service('youtube'),
+    local: { tracks: [] },
+    document: { body: { classList: { remove: noop, add: noop, toggle: noop } } },
+    window: { addEventListener: noop },
+    update: { setBeforeRestart: noop },
+    localStorage: { getItem: () => null, setItem: noop, removeItem: noop },
+  });
+  const myPool = makePool('Mine', 60);
+  const friendPool = makePool('Hers', 60);
+  assert.equal(await api.sharePicks(myPool), 10);
+  assert.equal(await api.sharePicks(myPool, { more: true }), 10);
+  assert.equal(sent[1].mode, 'add');
+  assert.equal(api.matchStatus().myCount, 20);
+  // Add up to the 50-per-person cap
+  assert.equal(await api.sharePicks(myPool, { more: true }), 10);
+  assert.equal(await api.sharePicks(myPool, { more: true }), 10);
+  assert.equal(await api.sharePicks(myPool, { more: true }), 10);
+  assert.equal(api.matchStatus().myCount, 50);
+  assert.equal(api.matchStatus().canAddMore, false);
+  await assert.rejects(() => api.sharePicks(myPool, { more: true }), /50 songs/);
+
+  // Friend sends 40 in chunks of 10
+  for (let i = 0; i < 40; i += 10) {
+    api.receivePicks({ mode: i === 0 ? undefined : 'add', songs: friendPool.slice(i, i + 10) }, 'g');
+  }
+  const st = api.matchStatus();
+  assert.equal(st.people.find(p => p.name === 'Lunnyy').count, 40);
+  const mix = await api.makeMatch();
+  assert.equal(mix.tracks.length, 90);
+
+  // Saved playlist + Add 10 more skips existing titles
+  const extra = await api.moreLikedTracks(myPool, mix.tracks, 10);
+  assert.ok(extra.length > 0 && extra.length <= 10);
+  assert.ok(extra.every(t => !mix.tracks.some(m => m.title === t.title)));
+});
+
+test('host handoff transfers hosting on leave/manual click and ignores untrusted handoffs', async () => {
+  const sent = [];
+  const store = new Map();
+  const mockPlayer = {
+    state: { queue: [{ id: 's:1', source: 'spotify', title: 'Song 1', artist: 'A' }], index: 0, playing: true, loading: false, position: 12 },
+    current: () => mockPlayer.state.queue[0],
+    snapshot: () => ({ queue: [...mockPlayer.state.queue], index: 0 }),
+    replaceUpcoming: noop,
+    playList: noop,
+    setGuard: noop,
+    on: noop,
+    routeCurrent: noop,
+  };
+  const service = {
+    isSignedIn: () => true, isReady: () => true, settled: async () => {},
+    getStatus: () => ({ user: 'AKay', premium: true }),
+    findSong: async t => t,
+  };
+  const ctx = {
+    performance, structuredClone, clearInterval,
+    setInterval: () => 1, setTimeout: () => 1, clearTimeout: noop,
+    transport: { me: 'me-host', send: async msg => sent.push(msg), close: noop },
+    prefs: { mainService: 'spotify' }, spotify: service, apple: service, youtube: service,
+    local: { tracks: [] },
+    player: mockPlayer,
+    toast: noop,
+    document: { body: { classList: { remove: noop, add: noop, toggle: noop } } },
+    window: { addEventListener: noop },
+    update: { setBeforeRestart: noop },
+    codeIn: c => c,
+    localStorage: {
+      getItem: k => store.get(k) ?? null,
+      setItem: (k, v) => store.set(k, v),
+      removeItem: k => store.delete(k),
+    },
+  };
+  const api = runInNewContext(source('together') + `
+    room = transport;
+    session.role = 'host';
+    session.code = 'aaaaa-bbbbb-ccccc-ddddd-eeeee';
+    guests.set('g1', { name: 'Lunnyy', services: ['spotify'], seen: Date.now(), joinedAt: 100 });
+    guests.set('g2', { name: 'Miko', services: ['youtube'], seen: Date.now(), joinedAt: 200 });
+    listPeople();
+    ({ session, transferHost, leave, prepareRestart, guestHears, nextHostName })`, ctx);
+
+  // Longest-connected guest is Lunnyy
+  assert.equal(api.nextHostName(), 'Lunnyy');
+
+  // prepareRestart saves guest role and hands off when guests are present
+  const cancel = api.prepareRestart();
+  const saved = JSON.parse(store.get('tint.together.resume'));
+  assert.equal(saved.code, 'aaaaa-bbbbb-ccccc-ddddd-eeeee');
+  assert.equal(saved.role, 'guest');
+  assert.equal(sent.at(-1).type, 'handoff');
+  assert.equal(sent.at(-1).to, 'g1');
+  assert.equal(sent.at(-1).leaving, true);
+  cancel();
+  assert.equal(store.has('tint.together.resume'), false);
+
+  // Manual transfer switches current PC to guest without closing room
+  assert.equal(api.transferHost('g2', { leaving: false }), true);
+  assert.equal(api.session.role, 'guest');
+  assert.equal(api.session.hostName, 'Miko');
+  const handoff = sent.filter(m => m.type === 'handoff').at(-1);
+  assert.equal(handoff.to, 'g2');
+  assert.equal(handoff.leaving, false);
+
+  // Untrusted handoff from someone who isn't the current host is ignored
+  api.guestHears({ type: 'handoff', to: 'me-host', fromHost: 'g2', state: {} }, 'evil');
+  assert.equal(api.session.role, 'guest');
+});
+
 test('Import link saves supported playlist URLs locally and rejects unrelated pages', async () => {
   function extract(name, start) {
     const s = source(name);
