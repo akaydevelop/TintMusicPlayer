@@ -575,6 +575,7 @@ function reset() {
   turnShown = null;
   knownRev = null;
   document.body.classList.remove('is-following', 'jam-open');
+  wakeSharedChange();
 }
 
 const send = (message) => room?.send(message).catch(() => {});
@@ -858,6 +859,18 @@ let learning = null;   // { kind: 'start' | 'seek', source } whose landing hasn'
 let lastHeard = 0;
 let knownRev = null;   // the host's last full update this PC has
 let askedAt = 0;
+const sharedWaiters = new Set();
+
+/** Resolves when the next state arrives from the host (or this PC leaves the session). */
+function waitSharedChange() {
+  return new Promise((resolve) => sharedWaiters.add(resolve));
+}
+
+function wakeSharedChange() {
+  const waiters = [...sharedWaiters];
+  sharedWaiters.clear();
+  for (const wake of waiters) wake();
+}
 
 function handoffPayload({ leaving = false } = {}) {
   const { state } = player;
@@ -964,6 +977,7 @@ async function promoteToHost(payload, { oldHostId = null, oldHostLeaving = false
   turn = (Number(payload?.turn ?? prevShared?.turn) || 0) + 1;
   rev = Number(payload?.rev) || 0;
   document.body.classList.remove('is-following', 'jam-open');
+  wakeSharedChange();
   listPeople();
   spotifyTag = await tagSpotify(session.code).catch(() => null);
   if (room !== active || session.role !== 'host') return;
@@ -1094,6 +1108,7 @@ function guestHears(message, from) {
       position: Math.max(0, Number(message.position) || 0),
       at: Number(message.at) || Date.now(),
     };
+    wakeSharedChange();
     if (Array.isArray(message.people)) {
       session.people = message.people.slice(0, 30).map((p) => ({
         id: clip(p.id, 80), name: clip(p.name, 40) || 'A friend', host: !!p.host,
@@ -1190,13 +1205,21 @@ async function follow() {
   }
   const result = await resolve(wanted);
   if (request !== followId || session.role !== 'guest' || shared?.turn !== my) return;
+  if (result) {
+    // The host is still starting its copy: wait for it to sound rather than starting here first
+    // and pausing this one again. Matching and connecting ran while the host was loading.
+    while (request === followId && session.role === 'guest' && shared?.turn === my && !shared.playing && shared.loading) {
+      await waitSharedChange();
+    }
+    if (request !== followId || session.role !== 'guest' || shared?.turn !== my) return;
+  }
   const upcoming = session.upcoming.map(placeholder);
   lastUpcoming = upcomingKey();
   session.via = result ? { via: result.via, service: result.service } : { via: 'none' };
   if (result) {
     const autoplay = (shared.playing || shared.loading) && !session.detached;
     const source = result.track.source;
-    // Start both players in parallel. Only extrapolate once the host's clock is running.
+    // Begin where the host will be by the time it sounds, rather than from the top and then jumped.
     const from = () => {
       if (request !== followId || shared?.turn !== my) return 0;
       if (shared.loading || !shared.playing) return shared.position;
@@ -1246,7 +1269,7 @@ function keepInStep() {
   if (!state.playing) {
     // Still starting is fine (services can say "paused" for a moment while they get a song ready);
     // stopped, paused, or never started needs a nudge.
-    const starting = performance.now() - startedAt < START_GRACE_MS && !track.played;
+    const starting = startedAt > 0 && performance.now() - startedAt < START_GRACE_MS && !track.played;
     if (!state.loading && !session.waiting && !starting) quietly(() => player.toggle());
     return;
   }

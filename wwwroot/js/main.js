@@ -13,6 +13,7 @@ import * as likes from './likes.js';
 import * as backup from './backup.js';
 import * as played from './history.js';
 import { initDeck, themeNow } from './deck.js';
+import { initDeckResize } from './deck-resize.js';
 import { initPresence } from './presence.js';
 import { initSystem } from './system.js';
 import * as together from './together.js';
@@ -460,6 +461,7 @@ document.addEventListener('keydown', (e) => {
 
 async function boot() {
   initBar();
+  initDeckResize();
   initDeck({ onAddToPlaylist: playlistPanel });
   await prefs.load().catch(() => {});
   initPresence();

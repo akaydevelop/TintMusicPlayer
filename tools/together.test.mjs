@@ -37,17 +37,19 @@ function guest({ find = async () => match, premium = true } = {}) {
   return { ...api, calls, prefs, state, send };
 }
 
-test('a YouTube host starts Spotify connection and matching before host playback', async () => {
+test('a YouTube host starts Spotify connection and matching while it starts the song', async () => {
   const g = guest();
   g.send();
   await flush();
   assert.deepEqual(g.calls.slice(0, 2), ['connect', song.title]);
-  assert.equal(g.calls[2].source, 'spotify');
-  assert.equal(g.calls[2].options.from(), 0);
+  assert.equal(g.calls.filter(c => c.options).length, 0, 'the guest waits for the host to sound');
   assert.equal(g.guard('fallback'), true);
   g.send({ loading: false, playing: true, position: 12 });
-  assert.ok(g.calls[2].options.from() >= 12);
-  assert.equal(g.calls.length, 3);
+  await flush();
+  const play = g.calls.find(c => c.options);
+  assert.equal(play.source, 'spotify');
+  assert.equal(play.options.autoplay, true);
+  assert.ok(play.options.from() >= 12);
 });
 
 test('cached tracks respect preference changes and exact IDs avoid catalog requests', async () => {
@@ -65,8 +67,12 @@ test('shared accounts and free accounts never start a Spotify device', async () 
     const g = guest({ premium });
     g.send({ spotify: premium ? 'mine' : 'other' });
     await flush();
-    assert.equal(g.calls[0].source, 'youtube');
-    assert.equal(g.calls.length, 1);
+    assert.equal(g.calls.includes('connect'), false);
+    assert.equal(g.calls.filter(c => c.options).length, 0);
+    g.send({ spotify: premium ? 'mine' : 'other', loading: false, playing: true });
+    await flush();
+    assert.equal(g.calls.find(c => c.options).source, 'youtube');
+    assert.equal(g.calls.includes('connect'), false);
   }
 });
 
@@ -87,15 +93,20 @@ test('a late match cannot replace a newer turn or start it while paused', async 
   assert.equal(plays[0].options.autoplay, false);
 });
 
-test('a faster guest waits for the host and resumes without replaying the track', async () => {
+test('a guest waits for the host to start instead of pausing early', async () => {
   const g = guest();
   g.send();
   await flush();
-  Object.assign(g.state, { playing: true, loading: false });
-  g.send();
-  assert.equal(g.state.playing, false);
+  assert.equal(g.calls.filter(c => c.options).length, 0);
+  assert.equal(g.calls.includes('toggle'), false);
   g.send({ loading: false, playing: true });
-  assert.equal(g.state.playing, true);
+  await flush();
+  const plays = g.calls.filter(c => c.options);
+  assert.equal(plays.length, 1);
+  assert.equal(plays[0].options.autoplay, true);
+  assert.equal(g.calls.includes('toggle'), false);
+  g.send({ loading: false, playing: true, position: 0.4 });
+  await flush();
   assert.equal(g.calls.filter(c => c.options).length, 1);
 });
 
@@ -103,6 +114,9 @@ test('late audio is corrected on the first playing update without a second play 
   const g = guest();
   g.send();
   await flush();
+  g.send({ loading: false, playing: true, position: 5 });
+  await flush();
+  assert.equal(g.calls.filter(c => c.options).length, 1);
   Object.assign(g.state, { playing: true, loading: false });
   g.send({ loading: false, playing: true, position: 5 });
   assert.ok(g.calls.at(-1).at >= 5);
@@ -135,7 +149,7 @@ test('a Spotify miss on the host cannot start Apple Music even with an Apple ID'
 
 test('a guest with Spotify uses the matched track even when Apple is signed in', async () => {
   const g = guest();
-  g.send({ track: { ...badApple, apple: '123', from: 'apple' } });
+  g.send({ track: { ...badApple, apple: '123', from: 'apple' }, loading: false, playing: true });
   await flush();
   assert.equal(g.calls.at(-1).source, 'spotify');
 });
