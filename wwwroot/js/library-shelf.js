@@ -35,8 +35,12 @@ export function libraryShelf(service, kind, { fetchAll, signedIn, changed }) {
     try {
       await fetchAll((items) => {
         if (mine !== run) return false;
-        got = got.concat(items).slice(0, LIBRARY_MAX);
-        if (first) { part.items = got; changed(); }
+        const room = LIBRARY_MAX - got.length;
+        if (room <= 0) return false;
+        const count = Math.min(room, items.length);
+        for (let i = 0; i < count; i++) got.push(items[i]);
+        // A fresh array keeps callers holding an earlier page's list from seeing it mutate.
+        if (first) { part.items = got.slice(); changed(); }
         return got.length < LIBRARY_MAX;
       });
       if (mine !== run) return;

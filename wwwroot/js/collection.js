@@ -19,6 +19,7 @@ export async function load() {
     state.tags = Array.isArray(stored.tags) ? stored.tags : [];
   } catch { /* an unreadable file starts empty rather than stopping the app */ }
   loaded = true;
+  reindex();
   // Playlists saved before links were kept get theirs now.
   if (state.items.some((item) => !item.url && linkOf(item))) {
     state.items.forEach((item) => { item.url ||= linkOf(item) || undefined; });
@@ -42,12 +43,28 @@ function linkOf(item) {
   return null;
 }
 
+let byHref = new Map();
+let byTagId = new Map();
+function reindex() {
+  byHref = new Map(state.items.map((item) => [item.href, item]));
+  byTagId = new Map(state.tags.map((t) => [t.id, t]));
+}
+
 let saving = Promise.resolve();
+let dirty = false, queued = false;
 function changed() {
+  reindex();
   listeners.forEach((fn) => fn());
-  // Writes go one after another, so an older one never lands last.
-  const copy = JSON.parse(JSON.stringify({ items: state.items, tags: state.tags }));
-  saving = saving.then(() => post('/api/collection', copy)).catch(() => {});
+  // Coalesce synchronous bursts and serialize to JSON only once, inside post().
+  dirty = true;
+  if (queued) return;
+  queued = true;
+  Promise.resolve().then(() => {
+    queued = false;
+    if (!dirty) return;
+    dirty = false;
+    saving = saving.then(() => post('/api/collection', { items: state.items, tags: state.tags })).catch(() => {});
+  });
 }
 
 export const LIKED_HREF = '#/playlist/t/liked';
@@ -55,9 +72,9 @@ export const LIKED_HREF = '#/playlist/t/liked';
 export const isLoaded = () => loaded;
 export const items = () => state.items;
 export const tags = () => state.tags;
-export const find = (href) => state.items.find((item) => item.href === href) || null;
-export const isSaved = (href) => !!find(href);
-export const tag = (id) => state.tags.find((t) => t.id === id) || null;
+export const find = (href) => byHref.get(href) || null;
+export const isSaved = (href) => byHref.has(href);
+export const tag = (id) => byTagId.get(id) || null;
 export const tagsOf = (item) => (item?.tags || []).map(tag).filter(Boolean);
 export const liked = () => find(LIKED_HREF);
 export const isEditable = (item) => !!item && item.source === 'tint';
@@ -65,6 +82,40 @@ export const isEditable = (item) => !!item && item.source === 'tint';
 function cleanTrack(track) {
   return JSON.parse(JSON.stringify(track));
 }
+
+// A saved Tint Match remembers what was taken out of it, so "+ Add 10 more" doesn't put it back.
+const isMatchPlaylist = (item) => !!item && (item.from?.kind === 'match' || String(item.title || '').startsWith('Tint Match · '));
+
+const songKey = (track) => {
+  const clean = (text) => String(text || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const title = clean(track?.title);
+  return title ? `${title}/${clean(track?.artist)}` : '';
+};
+
+function sameSong(a, b) {
+  if (!a || !b) return false;
+  if (a.id && b.id && a.id === b.id) return true;
+  if (a.isrc && b.isrc && String(a.isrc).toLowerCase() === String(b.isrc).toLowerCase()) return true;
+  for (const key of ['appleId', 'youtubeId', 'spotifyId']) {
+    if (a[key] && b[key] && a[key] === b[key]) return true;
+  }
+  const key = songKey(a);
+  return !!key && key === songKey(b);
+}
+
+function identityOf(track) {
+  const out = {};
+  for (const key of ['id', 'title', 'artist', 'isrc', 'appleId', 'youtubeId', 'spotifyId']) {
+    if (track?.[key]) out[key] = track[key];
+  }
+  return out;
+}
+
+/** Songs taken out of a saved Tint Match playlist; its "+ Add 10 more" skips these. */
+export const removedOf = (href) => {
+  const list = find(href)?.removed;
+  return Array.isArray(list) ? list : [];
+};
 
 export function isLiked(track) {
   if (!track?.id) return false;
@@ -160,19 +211,24 @@ export function hasTrack(href, track) {
 }
 
 /** Adds one or more tracks to a Tint playlist (skipping duplicates). Returns how many were added. */
-export function addTracks(href, tracks) {
+export function addTracks(href, tracks, { skipRemoved = false } = {}) {
   const item = find(href);
   if (!item || item.source !== 'tint') return 0;
   const have = new Set((item.tracks || []).map((t) => t.id));
+  const removed = Array.isArray(item.removed) ? item.removed : [];
   const added = [];
   for (const t of tracks) {
-    if (t?.id && !have.has(t.id)) {
-      have.add(t.id);
-      added.push(cleanTrack(t));
-    }
+    if (!t?.id || have.has(t.id)) continue;
+    if (skipRemoved && removed.some((r) => sameSong(r, t))) continue;
+    have.add(t.id);
+    added.push(cleanTrack(t));
   }
   if (!added.length) return 0;
   item.tracks = [...(item.tracks || []), ...added];
+  if (removed.length) {
+    item.removed = removed.filter((r) => !added.some((t) => sameSong(r, t)));
+    if (!item.removed.length) delete item.removed;
+  }
   if (!item.art?.url && item.href !== LIKED_HREF) item.art = added.find((t) => t.art?.url)?.art || null;
   item.savedAt = Date.now();
   changed();
@@ -184,8 +240,13 @@ export function removeTrack(href, trackId) {
   const item = find(href);
   if (!item || item.source !== 'tint' || !trackId) return false;
   const before = item.tracks?.length || 0;
+  const removedTrack = item.tracks?.find((t) => t.id === trackId) || null;
   item.tracks = (item.tracks || []).filter((t) => t.id !== trackId);
   if (item.tracks.length === before) return false;
+  if (removedTrack && isMatchPlaylist(item)) {
+    item.removed = Array.isArray(item.removed) ? item.removed : [];
+    if (!item.removed.some((r) => sameSong(r, removedTrack))) item.removed.push(identityOf(removedTrack));
+  }
   if (item.href === LIKED_HREF && !item.tracks.length) {
     state.items = state.items.filter((x) => x.href !== LIKED_HREF);
   } else if (item.href !== LIKED_HREF && !item.from && !item.tracks.length) {

@@ -392,8 +392,17 @@ async function checkPendingLink() {
 }
 
 function drawAppleTabs() {
-  // "Listen now" only makes sense once Apple Music is set up.
-  $('tab-home').hidden = apple.getStatus() !== 'ready';
+  // "Listen now" follows the person's main service: it opens with whichever source that is, and
+  // also shows their other connected services' picks alongside it.
+  const wanted = prefs.prefs.mainService;
+  const main = ['apple', 'youtube', 'spotify', 'pc'].includes(wanted)
+    ? wanted
+    : apple.isSignedIn() ? 'apple' : youtube.isSignedIn() ? 'youtube' : spotify.isSignedIn() ? 'spotify' : 'pc';
+  const available = main === 'pc'
+    || (main === 'apple' && (apple.getStatus() === 'ready' || apple.isSignedIn()))
+    || (main === 'youtube' && (prefs.prefs.youtube || youtube.isSignedIn()))
+    || (main === 'spotify' && (prefs.prefs.spotify?.enabled || spotify.isSignedIn()));
+  $('tab-home').hidden = !available;
   moveInk();
 }
 
@@ -460,10 +469,15 @@ document.addEventListener('keydown', (e) => {
 // ---- start --------------------------------------------------------------------------------------
 
 async function boot() {
+  // Start the independent round trips together before doing the synchronous DOM setup, so
+  // preferences, collection and local library load alongside each other instead of in a chain.
+  const prefsReady = prefs.load().catch(() => {});
+  const libraryReady = library.start();
+  const collectionReady = collection.load();
+  await prefsReady;
   initBar();
   initDeckResize();
   initDeck({ onAddToPlaylist: playlistPanel });
-  await prefs.load().catch(() => {});
   initPresence();
   initSystem();
   together.initTogether();
@@ -471,10 +485,10 @@ async function boot() {
   themeNow().catch(() => {});
 
   library.onChange(() => refresh('local'));
-  prefs.onChange(() => refresh('prefs'));
+  prefs.onChange(() => { drawAppleTabs(); refresh('prefs'); });
   apple.onChange(() => { drawAppleTabs(); refresh('apple'); });
-  youtube.onChange(() => refresh('youtube'));
-  spotify.onChange(() => refresh('spotify'));
+  youtube.onChange(() => { drawAppleTabs(); refresh('youtube'); });
+  spotify.onChange(() => { drawAppleTabs(); refresh('spotify'); });
   update.onChange(() => refresh('update'));
   // Before the page hears of a new song, so Home already lists it.
   played.init();
@@ -483,14 +497,17 @@ async function boot() {
   player.on((kind) => { if (kind === 'track') refresh('track'); });
 
   const services = Promise.all([youtube.init({ quick: true }).then(() => {
-    if (prefs.prefs.mainService === 'youtube' || player.current()?.source === 'youtube') youtube.warm();
+    // Don't open the hidden YouTube site page on launch while nothing is sounding; row hover,
+    // search and playback warm it just ahead of need.
+    if (player.current()?.source === 'youtube' && (player.state.playing || player.state.loading)) youtube.warm();
   }), spotify.init().then(() => {
     if (prefs.prefs.mainService === 'spotify') spotify.warm();
   })]);
-  await Promise.all([library.start(), collection.load()]);
+  await Promise.all([libraryReady, collectionReady]);
   // A first start opens on the welcome, which asks where the music comes from.
   if (!prefs.prefs.welcomed) history.replaceState(null, '', '#/welcome');
   show();
+  drawAppleTabs();
   performance.mark('tint-view');
   apple.init().then(() => { likes.warm(); warmPlaylists(); });
   update.init();

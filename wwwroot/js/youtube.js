@@ -506,6 +506,52 @@ export async function findArtists(name) {
     .map((item) => item.id))].slice(0, 5);
 }
 
+// ---- Listen now ---------------------------------------------------------------------------------
+
+/** A song tile from a Home shelf: YouTube's two-row item that plays a video instead of opening a page. */
+function toWatchTile(item) {
+  const videoId = item.navigationEndpoint?.watchEndpoint?.videoId;
+  const title = textOf(item.title).trim();
+  if (!videoId || !title) return null;
+  const facts = (item.subtitle?.runs || []).map((run) => run.text.trim()).filter((text) => text && text !== '•');
+  const artist = facts.find((text) => !NOT_A_NAME.test(text) && !seconds(text)) || '';
+  return {
+    id: 'y:' + videoId, source: 'youtube', youtubeId: videoId, title, artist,
+    album: '', artistId: null, albumHref: null,
+    duration: facts.map(seconds).find(Boolean) || 0,
+    trackNo: 0, discNo: 1,
+    art: artOf(item.thumbnailRenderer || item.thumbnail),
+    explicit: false, playable: true,
+  };
+}
+
+/** Shelves for the Listen now page: YouTube Music's own personalized Home feed. */
+export async function home() {
+  if (!isSignedIn()) return [];
+  const answer = await call('browse', { browseId: 'FEmusic_home' });
+  const shelves = [];
+  const seenShelves = new Set();
+  for (const kind of ['musicCarouselShelfRenderer', 'musicShelfRenderer']) {
+    for (const shelf of findAll(answer, kind)) {
+      if (!shelf || seenShelves.has(shelf)) continue;
+      seenShelves.add(shelf);
+      const header = shelf.header || findAll(shelf, 'musicCarouselShelfBasicHeaderRenderer')[0];
+      const title = (textOf(findAll(header, 'title')[0]) || textOf(findAll(shelf, 'title')[0]) || '').trim();
+      if (!title) continue;
+      const items = [];
+      const ids = new Set();
+      const add = (item) => {
+        if (item?.id && !ids.has(item.id)) { ids.add(item.id); items.push(item); }
+      };
+      for (const node of findAll(shelf.contents, 'musicTwoRowItemRenderer')) add(toCard(node) || toWatchTile(node));
+      for (const row of rowsOf(shelf.contents)) add(toSong(row));
+      if (items.length) shelves.push({ title, items: items.slice(0, 24) });
+      if (shelves.length >= 12) return shelves;
+    }
+  }
+  return shelves;
+}
+
 // ---- syncing likes and playlists with YouTube Music ---------------------------------------------
 
 /** Editable playlists owned by the user (excludes Liked Music and Episodes for Later). */

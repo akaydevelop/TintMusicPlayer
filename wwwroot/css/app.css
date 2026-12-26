@@ -967,6 +967,22 @@ html.is-resizing-deck #browse { pointer-events: none; }
 .shelf { margin-top: 34px; }
 .shelf:first-of-type { margin-top: 8px; }
 .shelf > h2, .disc > h2 { margin-bottom: 12px; font: 700 18px/1.3 var(--display); letter-spacing: -0.015em; }
+.shelf-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  margin-left: 9px;
+  vertical-align: 1px;
+  font: 700 10.5px/1 var(--text);
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--dim);
+}
+.shelf-key-icon { display: inline-grid; place-items: center; width: 15px; height: 15px; color: var(--dim); }
+.shelf-key-icon svg, .shelf-key-icon .brand-icon { width: 15px; height: 15px; }
+.shelf-sub { margin: -6px 0 10px; color: var(--dim); font-size: 12px; }
+.song-card { cursor: pointer; }
+.song-card.is-off { opacity: 0.45; cursor: default; }
 .shelf-row {
   display: grid;
   grid-auto-flow: column;

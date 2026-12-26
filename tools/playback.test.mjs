@@ -117,6 +117,83 @@ test('YouTube guest loads paused at the requested position and resumes', () => {
   assert.equal(position, 31);
 });
 
+test('YouTube page never lets site autoplay or stale buffers sound between songs', async () => {
+  let receive, id = 'oldtrack123', position = 0, state = 1, volume = 0, muted = false;
+  const pauses = [], opens = [], listeners = {};
+  const p = {
+    getVideoData: () => ({ video_id: id }), getPlayerState: () => state,
+    getCurrentTime: () => position, getDuration: () => 180,
+    getVolume: () => volume, setVolume: (v) => { volume = v; },
+    mute: () => { muted = true; }, unMute: () => { muted = false; },
+    classList: { contains: () => false },
+    addEventListener: noop,
+    seekTo: at => { position = at; },
+    pauseVideo: () => { pauses.push(id); state = 2; },
+    playVideo: () => { state = 1; },
+  };
+  const app = {
+    handleNavigationEndpoint({ watchEndpoint }) {
+      opens.push(watchEndpoint.videoId);
+      // The site's API updates the video id immediately, before the new media buffer is in the player.
+      id = watchEndpoint.videoId;
+      state = -1; // unstarted until playback actually begins
+    },
+  };
+  const window = { chrome: { webview: { addEventListener: (_, fn) => { receive = fn; }, postMessage: noop } } };
+  window.top = window;
+  runInNewContext(source('youtube-page').toString(), {
+    window, location: { host: 'music.youtube.com' }, setInterval, clearInterval, setTimeout, clearTimeout,
+    document: {
+      getElementById: () => p, querySelector: () => app,
+      addEventListener: (name, fn) => { listeners[name] = fn; },
+    },
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const send = (data) => receive({ data: { to: 'youtube', ...data } });
+
+  try {
+    send({ do: 'volume', level: 0.8 });
+    send({ do: 'load', id: 'firstvideo1', autoplay: true, fade: 0 });
+    // While the gate is closed even state=1 stays silent.
+    assert.equal(volume, 0, 'volume stays at zero during the silent gate');
+    listeners.loadstart();
+    state = 1;
+    listeners.playing();
+    await sleep(180);
+    assert.equal(id, 'firstvideo1');
+    assert.ok(volume > 0, 'volume comes up once the first song media has loaded');
+
+    // Song A ends; before Tint's next load even arrives the site starts its own autoplay pick.
+    state = 0;
+    listeners.ended();
+    assert.equal(volume, 0, 'muted immediately at song end');
+    id = 'randommix01'; state = 1; // YouTube auto-next: not in Tint at all
+    assert.equal(volume, 0, 'site autoplay pick cannot be heard before watch runs');
+    listeners.playing();
+    assert.ok(pauses.includes('randommix01'), 'site autoplay pick is paused');
+    assert.equal(volume, 0);
+
+    // Tint now asks for the next song C. Its API id flips to C while a stale buffer still says playing.
+    send({ do: 'load', id: 'rightsong01', autoplay: true, fade: 0 });
+    assert.equal(id, 'rightsong01');
+    assert.equal(volume, 0, 'no full-volume fade before opening the next song');
+    state = 1;
+    listeners.playing(); // stale buffer / old playing state firing
+    assert.equal(volume, 0, 'stale audio still cannot be heard while gate has not seen new media');
+
+    // Real media for C arrives: only now does sound come back.
+    listeners.loadstart();
+    state = 1;
+    listeners.playing();
+    await sleep(180);
+    assert.equal(volume, 80);
+    assert.equal(id, 'rightsong01');
+  } finally {
+    send({ do: 'stop', fade: 0 });
+    await sleep(150); // let the one-shot readiness interval clear itself
+  }
+});
+
 test('diagnostic export is a snapshot without song data and does not reset readings', () => {
   assert.equal(diag.report(), null);
   diag.toggle();

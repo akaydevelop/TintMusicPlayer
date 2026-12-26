@@ -41,6 +41,9 @@ let volumeFrame = 0;
 let volumeByHand = false;
 let jamFaces = null;     // ids of the faces on the Jam pill last time, so a newcomer grows in
 let jamPeople = '';      // who was in the Jam when the queue was last drawn
+let shownLikeIcon = null, shownSourceIcon = null, shownMuteIcon = null, shownRepeatIcon = '';
+let shownNowText = '', shownLeftText = '', shownFill = '', shownSeekVal = -1;
+let lastQueueSig = '';
 
 export function initDeck({ onAddToPlaylist = null } = {}) {
   for (const id of ['deck-art', 'deck-title', 'deck-title-english', 'deck-source', 'deck-artist', 'seek', 't-now', 't-format', 't-left', 'b-shuffle', 'b-prev', 'b-play',
@@ -197,8 +200,9 @@ function drawLike() {
   btn.hidden = !track;
   if (!track) return;
   const on = likes.isLiked(track);
-  btn.innerHTML = icon(on ? 'heartFilled' : 'heart');
-  btn.classList.toggle('is-liked', on);
+  const name = on ? 'heartFilled' : 'heart';
+  if (name !== shownLikeIcon) { shownLikeIcon = name; btn.innerHTML = icon(name); }
+  if (btn.classList.contains('is-liked') !== on) btn.classList.toggle('is-liked', on);
   btn.setAttribute('aria-pressed', String(on));
   btn.setAttribute('aria-label', on ? 'Remove from Liked songs' : 'Like');
   btn.title = on ? 'Remove from Liked songs' : 'Like';
@@ -276,7 +280,10 @@ function drawTrack() {
 
   const from = FROM[track?.source];
   els['deck-source'].hidden = !from;
-  els['deck-source'].innerHTML = from ? icon(from.icon) : '';
+  if ((from?.icon || '') !== shownSourceIcon) {
+    shownSourceIcon = from?.icon || '';
+    els['deck-source'].innerHTML = from ? icon(from.icon) : '';
+  }
   els['deck-source'].title = from?.label || '';
   els['deck-source'].setAttribute('aria-label', from?.label || '');
   if ((track?.id ?? null) !== shownSong) {
@@ -336,26 +343,36 @@ function drawState() {
 function drawTime(time) {
   const duration = player.state.duration || 0;
   const ratio = duration ? Math.min(1, time / duration) : 0;
-  if (!scrubbing) els.seek.value = Math.round(ratio * 1000);
-  els.seek.style.setProperty('--fill', (scrubbing ? els.seek.value / 10 : ratio * 100) + '%');
-  els['t-now'].textContent = fmtTime(time);
-  els['t-left'].textContent = duration ? '-' + fmtTime(Math.max(0, duration - time)) : '0:00';
+  const seekVal = Math.round(ratio * 1000);
+  if (!scrubbing && seekVal !== shownSeekVal) { shownSeekVal = seekVal; els.seek.value = seekVal; }
+  const fillText = (scrubbing ? els.seek.value / 10 : ratio * 100) + '%';
+  if (fillText !== shownFill) { shownFill = fillText; els.seek.style.setProperty('--fill', fillText); }
+  const nowText = fmtTime(time);
+  const leftText = duration ? '-' + fmtTime(Math.max(0, duration - time)) : '0:00';
+  if (nowText !== shownNowText) { shownNowText = nowText; els['t-now'].textContent = nowText; }
+  if (leftText !== shownLeftText) { shownLeftText = leftText; els['t-left'].textContent = leftText; }
 }
 
 function drawModes() {
   const { shuffle, repeat } = player.state;
   els['b-shuffle'].setAttribute('aria-pressed', String(shuffle));
-  els['b-repeat'].innerHTML = iconPair(repeat === 'one' ? 'repeatOne' : 'repeat');
+  if (repeat !== shownRepeatIcon) {
+    shownRepeatIcon = repeat;
+    els['b-repeat'].innerHTML = iconPair(repeat === 'one' ? 'repeatOne' : 'repeat');
+  }
   els['b-repeat'].setAttribute('aria-pressed', String(repeat !== 'off'));
   const label = repeat === 'one' ? 'Repeating this song' : repeat === 'all' ? 'Repeating the queue' : 'Repeat';
-  els['b-repeat'].title = label;
-  els['b-repeat'].setAttribute('aria-label', label);
+  if (els['b-repeat'].title !== label) {
+    els['b-repeat'].title = label;
+    els['b-repeat'].setAttribute('aria-label', label);
+  }
 }
 
 function drawVolume() {
   const { volume, muted } = player.state;
   glideVolume({ thumb: volume * 100, fill: muted ? 0 : volume * 100 });
-  els['b-mute'].innerHTML = icon(muted || volume === 0 ? 'mute' : volume < 0.5 ? 'volumeLow' : 'volume');
+  const name = muted || volume === 0 ? 'mute' : volume < 0.5 ? 'volumeLow' : 'volume';
+  if (name !== shownMuteIcon) { shownMuteIcon = name; els['b-mute'].innerHTML = icon(name); }
   els['b-mute'].setAttribute('aria-label', muted ? 'Unmute' : 'Mute');
   els['b-mute'].title = muted ? 'Unmute' : 'Mute';
 }
@@ -407,6 +424,12 @@ function drawQueue() {
   const jamming = together.session.people.length > 0;
   const { queue, index } = player.state;
   const upcoming = queue.slice(index + 1, index + 1 + QUEUE_ROWS);
+  const movedUp = queueHead !== null && queueHead === player.current();
+  queueHead = queue[index + 1] || null;
+  const sig = jamming + '|' + (queue.length - (index + 1) - upcoming.length) + '|'
+    + upcoming.map((t, i) => `${t.id}\u0001${t.source}\u0001${t.title}\u0001${t.artist}\u0001${t.art?.key || t.art?.url || ''}\u0001${jamming ? (together.whoAdded(t)?.id || '') : ''}\u0001${index + 1 + i}`).join('\u0002');
+  if (sig === lastQueueSig && !movedUp) return;
+  lastQueueSig = sig;
   const rows = upcoming.map((track, offset) => {
     const at = index + 1 + offset;
     return h('li', {},
@@ -420,10 +443,6 @@ function drawQueue() {
   });
   const more = queue.length - (index + 1) - upcoming.length;
   if (more > 0) rows.push(h('li', { class: 'q-more quiet' }, `and ${more.toLocaleString()} more`));
-
-  // When the song at the head of the line becomes the one playing, the rest move up a place.
-  const movedUp = queueHead !== null && queueHead === player.current();
-  queueHead = queue[index + 1] || null;
 
   els.queue.replaceChildren(...rows);
   if (movedUp && rows.length) replay(els.queue, 'shift');

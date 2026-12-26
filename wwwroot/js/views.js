@@ -24,7 +24,7 @@ import { LANGUAGES, lyricsFor, translationOf } from './lyrics.js';
 import { hasJapanese, romanize } from './romaji.js';
 import { profile as artistProfile, artistHref, similarCard, similarProfile } from './artist.js';
 import { togetherView } from './together-view.js';
-import { fillMissingArt, matchStatus, sharePicks, makeMatch, moreLikedTracks } from './together.js';
+import { fillMissingArt, matchStatus, matchPickKeys, pickKey, sharePicks, makeMatch, moreLikedTracks } from './together.js';
 
 const ROW = 52;
 
@@ -573,9 +573,15 @@ function trackRow(tracks, i, { numbered = false, showAlbum = true, albumArtist =
 function trackList(scroller, tracks, options = {}) {
   const only = options.only || null;
   const count = only ? only.length : tracks.length;
-  const row = (i) => trackRow(tracks, only ? only[i] : i, options);
+  const current = { tracks };
+  const row = (i) => trackRow(current.tracks, only ? only[i] : i, options);
   const list = new VirtualList({ scroller, rowHeight: ROW, count, className: 'tracks', render: row });
-  return { el: list.el, refresh: () => list.refresh(), destroy: () => list.destroy() };
+  return {
+    el: list.el,
+    setItems(nextTracks) { current.tracks = nextTracks; list.setCount(count); },
+    refresh: () => list.refresh(),
+    destroy: () => list.destroy(),
+  };
 }
 
 async function tracksOf(item) {
@@ -1213,8 +1219,8 @@ function tagFilter(all, current, onPick, trailing = null) {
 /** A grid of covers. Only the rows of it on screen exist at any time, however many it holds. */
 const grid = (items) => new VirtualGrid({ scroller: document.getElementById('scroller'), count: items.length, render: (i) => card(items[i]) }).el;
 
-function shelf(title, items) {
-  const row = h('div', { class: 'shelf-row', tabIndex: 0, 'aria-label': title }, items.map(card));
+function shelfEl(title, nodes, { badge = null, sub = null } = {}) {
+  const row = h('div', { class: 'shelf-row', tabIndex: 0, 'aria-label': title }, nodes);
   const move = (direction) => {
     stopGlide();
     row.scrollBy({ left: direction * Math.max(170, row.clientWidth - 170), behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth' });
@@ -1322,10 +1328,56 @@ function shelf(title, items) {
     suppressClick = false; e.preventDefault(); e.stopImmediatePropagation();
   }, true);
   const el = h('section', { class: 'shelf', onpointerenter: update, onfocusin: update },
-    h('h2', {}, title),
+    h('h2', {}, title, badge && h('span', { class: 'shelf-key' },
+      h('span', { class: 'shelf-key-icon', icon: badge.icon }), badge.label)),
+    sub && h('p', { class: 'shelf-sub' }, sub),
     h('div', { class: 'shelf-window' }, row, back, next));
   requestAnimationFrame(update);
   return el;
+}
+
+/** A shelf of album, artist or playlist cards. */
+function shelf(title, items) {
+  return shelfEl(title, items.map(card));
+}
+
+/** A song card: plays it with the rest of its shelf, like a row in a list. */
+function songCard(track, tracks, index) {
+  const play = () => {
+    if (track.playable === false) return toast(track.reason || "This song can't be played.");
+    const at = tracks.indexOf(track);
+    player.playList(tracks, at < 0 ? 0 : at);
+  };
+  return h('div', {
+    class: 'card song-card' + (track.playable === false ? ' is-off' : ''),
+    role: 'button', tabIndex: 0, title: track.title,
+    onclick: play,
+    onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); play(); } },
+  },
+    h('span', { class: 'card-art' },
+      cover(track.art, 200),
+      track.playable !== false && h('button', {
+        class: 'card-play', type: 'button', icon: 'play', 'aria-label': `Play ${track.title}`,
+        onclick: (e) => { e.stopPropagation(); play(); },
+      })),
+    h('span', { class: 'card-title' }, track.title || 'Untitled'),
+    track.artist && h('span', { class: 'card-sub' }, track.artist));
+}
+
+/**
+ * A Listen now shelf: service cards and song tracks can sit in the same row. The source badge tells
+ * which service the shelf came from when several are mixed on the page.
+ */
+function listenShelf(title, items, { badge = null, sub = null } = {}) {
+  const list = (items || []).filter((item) => item?.title);
+  if (!list.length) return null;
+  const tracks = list.filter((item) => !item.href && item.source);
+  const nodes = [];
+  for (const item of list) {
+    if (item.href) nodes.push(card(item));
+    else if (item.source) nodes.push(songCard(item, tracks, tracks.indexOf(item)));
+  }
+  return nodes.length ? shelfEl(title, nodes, { badge, sub }) : null;
 }
 
 /** Where music can be shown from: everything, this PC, and each service that is signed in. */
@@ -1411,15 +1463,21 @@ function nothingYet() {
 
 function albumsView() {
   const el = h('section', { class: 'page' });
+  let cachedKey = null, cachedItems = null;
 
   function draw() {
     const { items: found, source, choices, parts, remote } = gather(memory.albumSource, local.albums, apple.libraryAlbums, youtube.libraryAlbums, spotify.libraryAlbums);
-    const items = source === 'all' && remote ? withoutDoubles(found) : found;
-
     const sort = memory.albumSort;
-    items.sort(sort === 'title' ? (a, b) => compareText(a.title, b.title)
-      : sort === 'recent' ? (a, b) => (b.added || 0) - (a.added || 0)
-        : (a, b) => compareText(a.artist, b.artist) || (a.year || '').localeCompare(b.year || '') || compareText(a.title, b.title));
+    const key = [source, sort, remote, local.albums, parts.apple?.items || null, parts.youtube?.items || null, parts.spotify?.items || null];
+    let items = cachedItems;
+    if (!cachedKey || !key.every((v, i) => v === cachedKey[i])) {
+      items = source === 'all' && remote ? withoutDoubles(found) : found;
+      items.sort(sort === 'title' ? (a, b) => compareText(a.title, b.title)
+        : sort === 'recent' ? (a, b) => (b.added || 0) - (a.added || 0)
+          : (a, b) => compareText(a.artist, b.artist) || (a.year || '').localeCompare(b.year || '') || compareText(a.title, b.title));
+      cachedKey = key;
+      cachedItems = items;
+    }
 
     fill(el,
       pageHead('Albums', libraryLine(plural(items.length, 'album'), parts),
@@ -1449,21 +1507,34 @@ function songsView({ scroller }) {
   const el = h('section', { class: 'page' });
   let list = null;
   let shown = [];
+  let cachedKey = null, cachedItems = null;
 
   function collect() {
-    const { items, source, choices, parts, remote } = gather(memory.songSource, local.tracks, apple.librarySongs, youtube.librarySongs, spotify.librarySongs);
+    const { items: found, source, choices, parts, remote } = gather(memory.songSource, local.tracks, apple.librarySongs, youtube.librarySongs, spotify.librarySongs);
     const sort = memory.songSort;
-    items.sort(sort === 'title' ? (a, b) => compareText(a.title, b.title)
-      : sort === 'recent' ? (a, b) => (b.added || 0) - (a.added || 0)
-        : (a, b) => compareText(a.artist, b.artist) || compareText(a.album, b.album) || a.discNo - b.discNo || a.trackNo - b.trackNo);
+    const key = [source, sort, remote, local.tracks, parts.apple?.items || null, parts.youtube?.items || null, parts.spotify?.items || null];
+    let items = cachedItems;
+    if (!cachedKey || !key.every((v, i) => v === cachedKey[i])) {
+      items = found;
+      items.sort(sort === 'title' ? (a, b) => compareText(a.title, b.title)
+        : sort === 'recent' ? (a, b) => (b.added || 0) - (a.added || 0)
+          : (a, b) => compareText(a.artist, b.artist) || compareText(a.album, b.album) || a.discNo - b.discNo || a.trackNo - b.trackNo);
+      cachedKey = key;
+      cachedItems = items;
+    }
     return { items, source, choices, parts, remote, sort };
   }
 
   function draw() {
     const { items, source, choices, parts, remote, sort } = collect();
     shown = items;
-    list?.destroy();
-    list = items.length ? trackList(scroller, items) : null;
+    if (items.length) {
+      if (!list) list = trackList(scroller, items);
+      else list.setItems(items);
+    } else if (list) {
+      list.destroy();
+      list = null;
+    }
     fill(el,
       pageHead('Songs', libraryLine(plural(items.length, 'song'), parts),
         items.length > 1 && button('Shuffle all', () => player.playList(shown, 0, { shuffle: true })),
@@ -1677,32 +1748,192 @@ function startView({ scroller }) {
 
 // ---- Listen now ---------------------------------------------------------------------------------
 
+const LISTEN_SOURCE = {
+  apple: { label: 'Apple Music', icon: 'appleMono' },
+  youtube: { label: 'YouTube Music', icon: 'youtubeMono' },
+  spotify: { label: 'Spotify', icon: 'spotifyMono' },
+  pc: { label: 'This PC', icon: 'pc' },
+};
+const LISTEN_ORDER = ['apple', 'youtube', 'spotify', 'pc'];
+const LISTEN_EMPTY = {
+  apple: ['Nothing to suggest yet', 'Play a few things and Apple Music will start making picks.'],
+  youtube: ['Nothing to suggest yet', 'Play a few songs and like what you enjoy in YouTube Music, then come back.'],
+  spotify: ['Nothing to suggest yet', 'Like songs and save albums or playlists on Spotify, then come back.'],
+  pc: ['Nothing on this PC yet', 'Add a folder with your music in Settings to see it here.'],
+};
+
+/** The service Listen now follows; existing users without one fall back to their first signed-in service. */
+function listenMain() {
+  if (LISTEN_ORDER.includes(prefs.mainService)) return prefs.mainService;
+  if (apple.isSignedIn()) return 'apple';
+  if (youtube.isSignedIn()) return 'youtube';
+  if (spotify.isSignedIn()) return 'spotify';
+  return 'pc';
+}
+
+function pcHasMusic() {
+  return local.albums.length > 0 || local.tracks.length > 0 || collection.customPlaylists().length > 0;
+}
+
+function pcHomeShelves() {
+  const shelves = [];
+  const albums = local.albums || [];
+  const added = albums.filter((a) => a.added).sort((a, b) => (b.added || 0) - (a.added || 0)).slice(0, 12);
+  if (added.length) shelves.push({ title: 'Recently added to this PC', items: added });
+  const sorted = albums.slice().sort((a, b) => compareText(a.artist, b.artist) || compareText(a.title, b.title)).slice(0, 12);
+  if (sorted.length) shelves.push({ title: 'Albums on this PC', items: sorted });
+  const saved = collection.customPlaylists().slice(0, 12);
+  if (saved.length) shelves.push({ title: 'Saved in Tint', items: saved });
+  return shelves;
+}
+
+function cleanListenShelves(shelves) {
+  return (Array.isArray(shelves) ? shelves : []).map((s) => ({
+    title: String(s?.title || '').trim(),
+    items: Array.isArray(s?.items) ? s.items.filter((item) => item?.title).slice(0, 24) : [],
+  })).filter((s) => s.title && s.items.length).slice(0, 12);
+}
+
+function listenEmpty(id) {
+  const [title, body] = LISTEN_EMPTY[id] || LISTEN_EMPTY.pc;
+  return emptyState(title, body, ...(id === 'pc' ? [linkButton('Open settings', '#/settings', 'primary')] : []));
+}
+
+function listenPrompt(id) {
+  if (id === 'apple') return connectPrompt('Picks for you come from Apple Music');
+  if (id === 'youtube') {
+    if (!prefs.youtube) {
+      return emptyState('YouTube Music is off', 'Turn on YouTube Music in Settings to see its picks here.',
+        linkButton('Open YouTube Music settings', '#/settings/youtube', 'primary'));
+    }
+    const expired = youtube.getStatus()?.expired;
+    return emptyState(expired ? 'YouTube Music needs you to sign in again' : 'Picks for you come from YouTube Music',
+      expired ? 'Google ended the kept sign-in. Sign in again to bring your picks back.'
+        : 'Sign in with the Google account that has your YouTube Premium subscription.',
+      button('Sign in to Google', async () => {
+        try {
+          if (!await youtube.signIn()) toast("Tint didn't get a sign-in. Try again from YouTube Music settings.", { ms: 8000 });
+        } catch (e) { toast(e?.message || 'Sign-in was cancelled.'); }
+      }, 'primary'));
+  }
+  if (id === 'spotify') {
+    if (!prefs.spotify?.enabled) {
+      return emptyState('Spotify is off', 'Turn on Spotify in Settings to see your library picks here.',
+        linkButton('Open Spotify settings', '#/settings/spotify', 'primary'));
+    }
+    if (!spotify.getStatus()?.configured) {
+      return emptyState('Picks for you come from Spotify', 'Connect your Spotify account in Settings to see your library picks here.',
+        linkButton('Open Spotify settings', '#/settings/spotify', 'primary'));
+    }
+    return emptyState('Picks for you come from Spotify', 'Sign in to Spotify to see your library picks here.',
+      button('Sign in to Spotify', async () => {
+        try { await spotify.signIn(); } catch (e) { toast(e?.message || 'Spotify sign-in was cancelled.'); }
+      }, 'primary'));
+  }
+  if (local.scanning) return loading('Looking through your music folders…');
+  return emptyState('Nothing on this PC yet', 'Add a folder with your music in Settings to see it here.',
+    linkButton('Open settings', '#/settings', 'primary'));
+}
+
 function homeView() {
   const el = h('section', { class: 'page' });
-  let asked = false;
+  const fetched = new Map();
+  let alive = true;
 
-  async function draw() {
-    if (!apple.isSignedIn()) {
-      asked = false;
-      fill(el, pageHead('Listen now'), connectPrompt('Picks for you come from Apple Music'));
-      return;
+  function changed() { if (alive) draw(); }
+
+  function ensureSource(id, signedIn) {
+    const entry = fetched.get(id);
+    if (entry && entry.auth === signedIn) return entry;
+    const next = { auth: signedIn, state: 'loading', shelves: [], error: null };
+    fetched.set(id, next);
+    const run = id === 'apple' ? apple.home() : youtube.home();
+    Promise.resolve().then(run).then((shelves) => {
+      if (fetched.get(id) !== next) return;
+      next.state = 'done';
+      next.shelves = cleanListenShelves(shelves);
+      changed();
+    }, (e) => {
+      if (fetched.get(id) !== next) return;
+      next.state = 'error';
+      next.error = e?.message || String(e);
+      changed();
+    });
+    return next;
+  }
+
+  function sourceResult(id, connected) {
+    if (id === 'apple' || id === 'youtube') return ensureSource(id, connected[id]);
+    if (id === 'spotify') {
+      const shelves = cleanListenShelves(spotify.home());
+      const loading = !shelves.length && [spotify.librarySongs, spotify.libraryAlbums, spotify.libraryPlaylists]
+        .some((read) => { const state = read().state; return state === 'loading' || state === 'idle'; });
+      return { state: loading ? 'loading' : 'done', shelves, error: null };
     }
-    if (asked) return;
-    asked = true;
-    fill(el, pageHead('Listen now'), loading());
-    try {
-      const shelves = await apple.home();
-      fill(el, pageHead('Listen now'),
-        shelves.length ? shelves.map((s) => shelf(s.title, s.items))
-          : emptyState('Nothing to suggest yet', 'Play a few things and Apple Music will start making picks.'));
-      replay(el, 'arrive');
-    } catch (e) {
-      fill(el, pageHead('Listen now'), failure(e, () => { asked = false; draw(); }));
+    if (id === 'pc') {
+      const shelves = cleanListenShelves(pcHomeShelves());
+      return { state: !shelves.length && local.scanning ? 'loading' : 'done', shelves, error: null };
     }
+    return { state: 'done', shelves: [], error: null };
+  }
+
+  function draw() {
+    if (!alive) return;
+    const main = listenMain();
+    const connected = {
+      apple: apple.isSignedIn(),
+      youtube: youtube.isSignedIn(),
+      spotify: spotify.isSignedIn(),
+      pc: pcHasMusic(),
+    };
+    for (const id of ['apple', 'youtube']) {
+      const entry = fetched.get(id);
+      if (entry && entry.auth !== connected[id]) fetched.delete(id);
+    }
+    const nodes = [pageHead('Listen now', `Picks across your connected services, ${LISTEN_SOURCE[main].label} first. Each shelf says where it came from.`)];
+    const played = history.songs().slice(0, 12);
+    if (played.length) {
+      const node = listenShelf('Played lately', played, { sub: 'Across all your services and this PC, from Tint’s own history' });
+      if (node) nodes.push(node);
+    }
+    const order = [main, ...LISTEN_ORDER.filter((id) => id !== main && connected[id])];
+    const extras = order.length - 1;
+    for (const id of order) {
+      const isMain = id === main;
+      const source = LISTEN_SOURCE[id];
+      if (!connected[id]) {
+        if (isMain) nodes.push(listenPrompt(id));
+        continue;
+      }
+      const entry = sourceResult(id, connected);
+      if (entry.state === 'loading') {
+        if (isMain) nodes.push(loading(`Getting picks from ${source.label}…`));
+        continue;
+      }
+      if (entry.state === 'error') {
+        if (isMain) {
+          nodes.push(emptyState(`Couldn't load ${source.label} picks`, entry.error || 'Try again in a moment.',
+            button('Try again', () => { fetched.delete(id); draw(); })));
+        } else {
+          nodes.push(h('p', { class: 'quiet home-hint' }, `${source.label} picks couldn't load: ${entry.error || 'unknown error'}`));
+        }
+        continue;
+      }
+      const shelves = entry.shelves.slice(0, isMain ? (extras ? 2 : 4) : 1);
+      if (!shelves.length) {
+        if (isMain) nodes.push(listenEmpty(id));
+        continue;
+      }
+      for (const shelf of shelves) {
+        const node = listenShelf(shelf.title, shelf.items, { badge: source });
+        if (node) nodes.push(node);
+      }
+    }
+    fill(el, ...nodes);
   }
 
   draw();
-  return { el, refresh: (why) => { if (why === 'apple') draw(); } };
+  return { el, refresh: (why) => { if (why !== 'update') draw(); }, destroy: () => { alive = false; } };
 }
 
 // ---- Album, playlist ----------------------------------------------------------------------------
@@ -2155,20 +2386,25 @@ function tintPlaylistView({ scroller, params }) {
         try {
           const st = matchStatus();
           if (st.shared && st.names.length >= 2) {
+            const before = matchPickKeys();
             if (st.canAddMore) await sharePicks(likes.merged().tracks, { more: true }).catch(() => 0);
-            const mix = await makeMatch();
-            const added = mix?.tracks?.length ? collection.addTracks(href, mix.tracks) : 0;
-            if (added) {
-              toast(`Added ${plural(added, 'song')} from the Jam Match.`);
-              return;
+            const fresh = new Set([...matchPickKeys()].filter((key) => !before.has(key)));
+            if (fresh.size) {
+              const mix = await makeMatch({ pickKeys: fresh });
+              const added = mix?.tracks?.length ? collection.addTracks(href, mix.tracks, { skipRemoved: true }) : 0;
+              if (added) {
+                toast(`Added ${plural(added, 'song')} from the Jam Match.`);
+                return;
+              }
             }
           }
-          const extraTracks = await moreLikedTracks(likes.merged().tracks, tracks, 10);
+          const removed = collection.removedOf(href);
+          const extraTracks = await moreLikedTracks(likes.merged().tracks, [...tracks, ...removed], 10);
           if (!extraTracks.length) {
             toast('No more new liked songs to add.');
             return;
           }
-          const added = collection.addTracks(href, extraTracks);
+          const added = collection.addTracks(href, extraTracks, { skipRemoved: true });
           toast(added ? `Added ${plural(added, 'liked song')} to the Match.` : 'Those songs are already in this playlist.');
         } catch (e) {
           toast(e?.message || "Couldn't add more songs.");
@@ -2284,6 +2520,7 @@ function searchView({ scroller, params }) {
   const term = (params[0] || '').trim();
   const el = h('section', { class: 'page' });
   let parts = [];
+  const songSections = new Map();
   let remote = null; // null = not asked, 'loading', { ...results }, or an Error
   let tube = null;   // the same, for YouTube Music
   let spot = null;   // the same, for Spotify
@@ -2322,26 +2559,61 @@ function searchView({ scroller, params }) {
     }
   }
 
+  function clearSongSections(keep = null) {
+    for (const [title, entry] of songSections) {
+      if (keep && keep.has(title)) continue;
+      entry.list?.destroy();
+      songSections.delete(title);
+    }
+    parts = [...songSections.values()].map((e) => e.list).filter(Boolean);
+  }
+
   function draw() {
-    parts.forEach((p) => p.destroy());
-    parts = [];
     if (!term) {
+      clearSongSections();
       fill(el, pageHead('Search'), emptyState('Search your music', 'Type a song, an album or an artist in the box above.'));
       return;
     }
 
     const mine = query ? searchLocal(query) : { songs: [], albums: [] };
     const nodes = [pageHead(linked ? 'From a YouTube link' : spotted ? 'From a Spotify link' : `Results for "${term}"`)];
+    const keepKeys = new Set();
+    const titleCounts = new Map();
     const songList = (title, tracks) => {
+      const n = (titleCounts.get(title) || 0) + 1;
+      titleCounts.set(title, n);
+      const key = n > 1 ? `${title}\u0000${n}` : title;
+      keepKeys.add(key);
+      const sig = title + '\u0000' + tracks.map((t) => `${t.id}\u0001${t.title}\u0001${t.artist}\u0001${t.art?.key || t.art?.url || ''}`).join('\u0002');
+      const kept = songSections.get(key);
+      if (kept && kept.sig === sig) return kept.node;
+      kept?.list?.destroy();
       const list = trackList(scroller, tracks);
-      parts.push(list);
-      return h('section', { class: 'shelf' }, h('h2', {}, title), list.el);
+      const node = h('section', { class: 'shelf' }, h('h2', {}, title), list.el);
+      songSections.set(key, { sig, node, list });
+      return node;
+    };
+    const shelfCached = (title, items) => {
+      const key = 'shelf\u0000' + title;
+      keepKeys.add(key);
+      const sig = 'shelf\u0000' + items.map((x) => `${x.href}\u0001${x.title}\u0001${x.artist || ''}\u0001${x.art?.key || x.art?.url || ''}`).join('\u0002');
+      const kept = songSections.get(key);
+      if (kept && kept.sig === sig) return kept.node;
+      kept?.list?.destroy();
+      const node = shelf(title, items);
+      songSections.set(key, { sig, node, list: null });
+      return node;
+    };
+    const finish = (animate = false) => {
+      clearSongSections(keepKeys);
+      fill(el, ...nodes);
+      if (animate) reveal();
     };
 
     if (linked) {
       if (!youtube.isReady()) {
         nodes.push(emptyState('YouTube Music is off', 'Switch on YouTube Music in Settings to play songs from YouTube links.'));
-        fill(el, ...nodes);
+        finish();
         return;
       }
       if (fromLink === 'loading') nodes.push(loading('Opening the link on YouTube Music…'));
@@ -2358,7 +2630,7 @@ function searchView({ scroller, params }) {
       }
       if (!spotify.isSignedIn() && !apple.instance() && !youtube.isReady()) {
         nodes.push(emptyState('Nowhere to look', 'Connect Spotify in Settings to play it directly, or set up Apple Music or YouTube Music to find the same songs there.', linkButton('Open settings', '#/settings/spotify', 'primary')));
-        fill(el, ...nodes);
+        finish();
         return;
       }
       if (!spotify.isSignedIn() || spotted.kind !== 'track') {
@@ -2376,16 +2648,16 @@ function searchView({ scroller, params }) {
     ].filter((song) => song?.id).map((song) => song.id));
 
     if (mine.songs.length) nodes.push(songList('Songs on this PC', mine.songs));
-    if (mine.albums.length) nodes.push(shelf('Albums on this PC', mine.albums));
+    if (mine.albums.length) nodes.push(shelfCached('Albums on this PC', mine.albums));
 
     if (spot === 'loading') nodes.push(loading('Searching Spotify…'));
     else if (spot instanceof Error) nodes.push(h('p', { class: 'quiet' }, `Spotify didn't answer: ${spot.message}`));
     else if (spot) {
       const songs = spot.songs.filter((song) => !shown.has(song.id));
       if (songs.length) nodes.push(songList('Songs on Spotify', songs));
-      if (spot.albums.length) nodes.push(shelf('Albums on Spotify', spot.albums));
-      if (spot.artists.length) nodes.push(shelf('Artists on Spotify', spot.artists));
-      if (spot.playlists.length) nodes.push(shelf('Playlists on Spotify', spot.playlists));
+      if (spot.albums.length) nodes.push(shelfCached('Albums on Spotify', spot.albums));
+      if (spot.artists.length) nodes.push(shelfCached('Artists on Spotify', spot.artists));
+      if (spot.playlists.length) nodes.push(shelfCached('Playlists on Spotify', spot.playlists));
     }
 
     if (remote === 'loading') nodes.push(loading('Searching Apple Music…'));
@@ -2393,9 +2665,9 @@ function searchView({ scroller, params }) {
     else if (remote) {
       const songs = remote.songs.filter((song) => !shown.has(song.id));
       if (songs.length) nodes.push(songList('Songs on Apple Music', songs));
-      if (remote.albums.length) nodes.push(shelf('Albums on Apple Music', remote.albums));
-      if (remote.artists.length) nodes.push(shelf('Artists', remote.artists));
-      if (remote.playlists.length) nodes.push(shelf('Playlists', remote.playlists));
+      if (remote.albums.length) nodes.push(shelfCached('Albums on Apple Music', remote.albums));
+      if (remote.artists.length) nodes.push(shelfCached('Artists', remote.artists));
+      if (remote.playlists.length) nodes.push(shelfCached('Playlists', remote.playlists));
     }
 
     if (tube === 'loading') nodes.push(loading('Searching YouTube Music…'));
@@ -2403,8 +2675,8 @@ function searchView({ scroller, params }) {
     else if (tube) {
       const songs = tube.songs.filter((song) => !shown.has(song.id));
       if (songs.length) nodes.push(songList('Songs on YouTube Music', songs));
-      if (tube.albums.length) nodes.push(shelf('Albums on YouTube Music', tube.albums));
-      if (tube.artists.length) nodes.push(shelf('Artists on YouTube Music', tube.artists));
+      if (tube.albums.length) nodes.push(shelfCached('Albums on YouTube Music', tube.albums));
+      if (tube.artists.length) nodes.push(shelfCached('Artists on YouTube Music', tube.artists));
     }
 
     const count = (results, ...kinds) => (results && results !== 'loading' && !(results instanceof Error)
@@ -2418,8 +2690,7 @@ function searchView({ scroller, params }) {
         ? 'Check the spelling, or try fewer words.'
         : 'Only the music on this PC was searched. Set up Spotify, Apple Music or YouTube Music in Settings to search their catalogs too.'));
     }
-    fill(el, ...nodes);
-    reveal();
+    finish(true);
   }
 
   function lookUp() {
@@ -2498,7 +2769,7 @@ function searchView({ scroller, params }) {
   return {
     el,
     refresh: (why) => { if (why === 'track' || why === 'collection') parts.forEach((p) => p.refresh()); else if (why === 'local') draw(); },
-    destroy: () => { alive = false; parts.forEach((p) => p.destroy()); },
+    destroy: () => { alive = false; clearSongSections(); },
   };
 }
 
@@ -2848,6 +3119,16 @@ const romajiWanted = () => localStorage.getItem(ROMAJI_KEY) === 'on';
 const TRANSLATE_KEY = 'tint.lyrics.translate';
 const translateWanted = () => localStorage.getItem(TRANSLATE_KEY) || '';
 
+/** Index of the last lyric line at or before `t` (-1 before the first line), by binary search. */
+function lyricLineAt(lines, t) {
+  let lo = 0, hi = lines.length - 1, best = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lines[mid].time <= t) { best = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return best;
+}
+
 function lyricsView({ scroller }) {
   const el = h('section', { class: 'page lyrics-page' });
   const still = window.matchMedia('(prefers-reduced-motion: reduce)');
@@ -3060,15 +3341,40 @@ function lyricsView({ scroller }) {
           h('span', { class: 'btn-icon', icon: 'copy' }), 'Copy')));
   }
 
-  /** Lights the line being sung and keeps it in view. */
-  function follow(jump = false) {
-    if (!rows.length) return;
+  let followTimer = 0;
+
+  // Wakes only for the next line (at most once a second to correct clock drift), never polling at
+  // 60fps while paused or in the background.
+  function scheduleFollow() {
+    clearTimeout(followTimer);
+    followTimer = 0;
+    if (!alive || !player.state.playing || document.hidden || !result?.lines?.length) return;
     const t = now() + LYRICS_LEAD;
     const lines = result.lines;
-    let line = -1;
-    while (line + 1 < lines.length && lines[line + 1].time <= t) line++;
+    let lo = 0, hi = lines.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (lines[mid].time <= t) lo = mid + 1; else hi = mid;
+    }
+    const next = lines[lo]?.time;
+    const wait = next != null ? Math.max(25, (next - t) * 1000 + 12) : 1000;
+    followTimer = setTimeout(() => { followTimer = 0; follow(); }, Math.min(1000, wait));
+  }
+
+  /** Lights the line being sung and keeps it in view. */
+  function follow(jump = false) {
+    scheduleFollow();
+    if (!rows.length || !result?.lines) return;
+    const t = now() + LYRICS_LEAD;
+    const line = lyricLineAt(result.lines, t);
     if (line === lit && !jump) return;
-    rows.forEach((row, i) => { row.classList.toggle('is-past', i < line); row.classList.toggle('is-now', i === line); });
+    // Only lines whose classes actually change between oldLit and line need touching.
+    const from = Math.max(0, Math.min(lit, line));
+    const to = Math.min(rows.length - 1, Math.max(lit, line));
+    for (let i = from; i <= to; i++) {
+      rows[i].classList.toggle('is-past', i < line);
+      rows[i].classList.toggle('is-now', i === line);
+    }
     lit = line;
     // Choosing lines to copy holds the page still.
     if (picking || performance.now() < heldUntil) return;
@@ -3079,14 +3385,11 @@ function lyricsView({ scroller }) {
     scroller.scrollTo({ top: line < 0 ? 0 : top, behavior: jump || still.matches ? 'instant' : 'smooth' });
   }
 
-  let frame = requestAnimationFrame(function tick() {
-    frame = requestAnimationFrame(tick);
-    follow();
-  });
-
   const hold = () => { heldUntil = performance.now() + LYRICS_HOLD_MS; };
   const onKey = (e) => { if (e.key === 'Escape' && picking) stopPicking(); };
+  const onVisibility = () => follow();
   document.addEventListener('keydown', onKey);
+  document.addEventListener('visibilitychange', onVisibility);
   scroller.addEventListener('wheel', hold, { passive: true });
   scroller.addEventListener('touchmove', hold, { passive: true });
 
@@ -3097,7 +3400,7 @@ function lyricsView({ scroller }) {
       // A report a hair behind the worked-out time is the report being late; keeping the guess stops
       // the light stepping back a line and forward again.
       clock = { time: kind === 'time' && player.state.playing && real < guess && guess - real < 0.4 ? guess : real, at: performance.now() };
-      if (kind === 'seek') { heldUntil = 0; follow(true); }
+      if (kind === 'seek') { heldUntil = 0; follow(true); } else follow();
     }
   });
 
@@ -3106,11 +3409,12 @@ function lyricsView({ scroller }) {
     el,
     destroy: () => {
       alive = false;
-      cancelAnimationFrame(frame);
+      clearTimeout(followTimer);
       off();
       scroller.removeEventListener('wheel', hold);
       scroller.removeEventListener('touchmove', hold);
       document.removeEventListener('keydown', onKey);
+      document.removeEventListener('visibilitychange', onVisibility);
     },
   };
 }

@@ -59,7 +59,8 @@ sealed partial class Spotify
     // ---- OAuth 2.0 PKCE --------------------------------------------------------------------------
 
     public bool HasClientId => !string.IsNullOrWhiteSpace(_settings.SpotifyClientId);
-    public bool IsSignedIn => HasClientId && !string.IsNullOrEmpty(Settings.Unprotect(_settings.SpotifyRefreshTokenProtected));
+    // Checking the stored refresh token doesn't need decrypting it with DPAPI on every status call.
+    public bool IsSignedIn => HasClientId && !string.IsNullOrEmpty(_settings.SpotifyRefreshTokenProtected);
 
     public (string AuthorizeUrl, Task<bool> Completed) BeginSignIn(string redirectUri)
     {

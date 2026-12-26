@@ -175,6 +175,30 @@ test('collection.fillArt updates tracks, header cover and notifies listeners', (
   assert.equal(api.fillArt(list.href, map), false);
 });
 
+test('saved Tint Match playlists keep removed songs out of + Add 10 more until added again', () => {
+  const api = runInNewContext(source('collection') + '\n({ createPlaylist, addTracks, removeTrack, removedOf, find })', {
+    post: async () => ({}), get: async () => ({}),
+  });
+  const list = api.createPlaylist('Tint Match · AKay! + Lunnyy', [
+    { id: 's:1', source: 'spotify', spotifyId: '1', title: 'One', artist: 'A', art: null },
+    { id: 's:2', source: 'spotify', spotifyId: '2', title: 'Two', artist: 'B', art: null },
+    { id: 's:3', source: 'spotify', spotifyId: '3', title: 'Three', artist: 'C', art: null },
+  ], { from: { kind: 'match' } });
+  assert.equal(api.removeTrack(list.href, 's:2'), true);
+  assert.equal(api.removedOf(list.href).length, 1);
+  // Adding 10 more skips the removed song (even if matched from another service) but keeps new ones.
+  const added = api.addTracks(list.href, [
+    { id: 'y:other12345', source: 'youtube', youtubeId: 'other12345', title: 'Two!', artist: 'B', art: null },
+    { id: 's:4', source: 'spotify', spotifyId: '4', title: 'Four', artist: 'D', art: null },
+  ], { skipRemoved: true });
+  assert.equal(added, 1);
+  assert.deepEqual(Array.from(api.find(list.href).tracks, (t) => t.title), ['One', 'Three', 'Four']);
+  // Explicitly adding it back clears the removal mark.
+  assert.equal(api.addTracks(list.href, [{ id: 's:2', source: 'spotify', spotifyId: '2', title: 'Two', artist: 'B', art: null }]), 1);
+  assert.equal(api.removedOf(list.href).length, 0);
+  assert.equal(api.addTracks(list.href, [{ id: 's:2', source: 'spotify', spotifyId: '2', title: 'Two', artist: 'B', art: null }], { skipRemoved: true }), 0);
+});
+
 test('Tint Match supports + Add 10 more up to 50 per person and mixes past 50', async () => {
   const sent = [];
   const makePool = (prefix, count) => Array.from({ length: count }, (_, i) => ({
@@ -189,7 +213,7 @@ test('Tint Match supports + Add 10 more up to 50 per person and mixes past 50', 
     session.role = 'host';
     hostId = 'h';
     session.people = [{ id: 'g', name: 'Lunnyy', services: ['spotify'] }];
-    ({ sharePicks, receivePicks, matchStatus, makeMatch, moreLikedTracks })`, {
+    ({ sharePicks, receivePicks, matchStatus, makeMatch, moreLikedTracks, pickKey, matchPickKeys })`, {
     performance, structuredClone, clearInterval, setInterval, setTimeout, clearTimeout,
     transport: { me: 'h', send: async msg => sent.push(msg), close: noop },
     prefs: { mainService: 'spotify' }, spotify: service('spotify'), apple: service('apple'), youtube: service('youtube'),
@@ -221,6 +245,11 @@ test('Tint Match supports + Add 10 more up to 50 per person and mixes past 50', 
   assert.equal(st.people.find(p => p.name === 'Lunnyy').count, 40);
   const mix = await api.makeMatch();
   assert.equal(mix.tracks.length, 90);
+  assert.equal(api.matchPickKeys().size, 90);
+  const only = new Set([api.pickKey(friendPool[0])]);
+  const fresh = await api.makeMatch({ pickKeys: only });
+  assert.deepEqual(Array.from(fresh.tracks, (t) => t.title), [friendPool[0].title]);
+  assert.equal(fresh.total, 1);
 
   // Saved playlist + Add 10 more skips existing titles
   const extra = await api.moreLikedTracks(myPool, mix.tracks, 10);

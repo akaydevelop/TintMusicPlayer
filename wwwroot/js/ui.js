@@ -1,28 +1,41 @@
 // Small DOM helpers shared by every view. Text always goes in as text nodes, never as markup,
 // because titles and artist names come from files and from Apple's servers.
 
+function collectKids(source, into) {
+  for (let i = 0; i < source.length; i++) {
+    const kid = source[i];
+    if (kid == null || kid === false) continue;
+    if (Array.isArray(kid)) collectKids(kid, into);
+    else into.push(kid);
+  }
+}
+
 export function h(tag, props, ...kids) {
   const el = document.createElement(tag);
-  for (const [key, value] of Object.entries(props || {})) {
-    if (value == null || value === false) continue;
-    if (key === 'class') el.className = value;
-    else if (key === 'icon') { el.innerHTML = icon(value); el.dataset.icon = value; }
-    else if (key === 'dataset') Object.assign(el.dataset, value);
-    else if (key === 'style') Object.assign(el.style, value);
-    else if (key.startsWith('on')) el.addEventListener(key.slice(2), value);
-    else if (key in el && key !== 'list') el[key] = value;
-    else el.setAttribute(key, value === true ? '' : value);
+  if (props) {
+    for (const key in props) {
+      const value = props[key];
+      if (value == null || value === false) continue;
+      if (key === 'class') el.className = value;
+      else if (key === 'icon') { appendIcon(el, value); el.dataset.icon = value; }
+      else if (key === 'dataset') Object.assign(el.dataset, value);
+      else if (key === 'style') Object.assign(el.style, value);
+      else if (key.charCodeAt(0) === 111 && key.charCodeAt(1) === 110 && key.length > 2) el.addEventListener(key.slice(2), value);
+      else if (key in el && key !== 'list') el[key] = value;
+      else el.setAttribute(key, value === true ? '' : value);
+    }
   }
-  for (const kid of kids.flat(Infinity)) {
-    if (kid == null || kid === false) continue;
-    el.append(kid);
-  }
+  const list = [];
+  collectKids(kids, list);
+  if (list.length) el.append(...list);
   return el;
 }
 
 /** Replaces an element's children. Accepts nested lists and skips empty slots, like `h` does. */
 export function fill(el, ...kids) {
-  el.replaceChildren(...kids.flat(Infinity).filter((kid) => kid != null && kid !== false));
+  const list = [];
+  collectKids(kids, list);
+  el.replaceChildren(...list);
   return el;
 }
 
@@ -116,6 +129,22 @@ const ICONS = {
  */
 export function iconPair(name) {
   return `<span class="ic-pair">${icon(name).replace('<svg ', '<svg class="ic-off" ')}${icon(name + 'On').replace('<svg ', '<svg class="ic-on" ')}</span>`;
+}
+
+const TEMPLATE_ICONS = new Set(Object.keys(ICONS).filter((name) => !ICONS[name].includes('{{M}}')));
+Object.keys(BRAND_ICONS).forEach((name) => TEMPLATE_ICONS.add(name));
+const iconTemplates = new Map();
+
+function appendIcon(el, name) {
+  // Fixed icons (no per-instance mask id) are parsed once and cloned; clones avoid the HTML parser.
+  if (!TEMPLATE_ICONS.has(name)) { el.innerHTML = icon(name); return; }
+  let tpl = iconTemplates.get(name);
+  if (!tpl) {
+    tpl = document.createElement('template');
+    tpl.innerHTML = icon(name);
+    iconTemplates.set(name, tpl);
+  }
+  el.append(tpl.content.cloneNode(true));
 }
 
 export function icon(name) {
@@ -224,6 +253,13 @@ export function artFull(art) {
 /** A square cover image, or a quiet placeholder when there is no artwork. */
 const shownArt = new Set();
 
+function markArtShown(src) {
+  if (shownArt.has(src)) return true;
+  if (shownArt.size >= 4096) shownArt.delete(shownArt.values().next().value);
+  shownArt.add(src);
+  return false;
+}
+
 export function cover(art, size, { lazy = true } = {}) {
   const box = h('span', { class: 'cover' });
   const src = artSrc(art, size);
@@ -232,11 +268,8 @@ export function cover(art, size, { lazy = true } = {}) {
     if (lazy) img.loading = 'lazy';
     // A picture fades in the first time it arrives, rather than snapping into an empty square. One
     // already shown appears at once: lists rebuild their rows as they scroll, and it would blink.
-    if (shownArt.has(src)) img.classList.add('is-loaded');
-    else img.addEventListener('load', () => {
-      shownArt.add(src);
-      img.classList.add('is-loaded');
-    }, { once: true });
+    if (markArtShown(src)) img.classList.add('is-loaded');
+    else img.addEventListener('load', () => { markArtShown(src); img.classList.add('is-loaded'); }, { once: true });
     img.addEventListener('error', () => { img.remove(); box.classList.add('is-blank'); box.innerHTML = icon('note'); }, { once: true });
     img.src = src;
     box.append(img);
@@ -391,6 +424,31 @@ window.addEventListener('resize', closeMenu);
  * Renders only the rows near the viewport, so a library of ten thousand songs costs the same as
  * one of fifty. Rows share a fixed height.
  */
+/**
+ * Keeps the DOM nodes already on screen for the indices that stay visible, creating only the rows
+ * entering the window and removing only those leaving it. Callers pass `force` after changing data,
+ * where indices may point at different items.
+ */
+function patchVisible(container, previous, from, to, render, force) {
+  if (force) {
+    for (const node of previous.values()) container.removeChild(node);
+    previous.clear();
+  } else {
+    for (const [index, node] of previous) {
+      if (index < from || index >= to) { container.removeChild(node); previous.delete(index); }
+    }
+  }
+  let created = 0;
+  let next = null;
+  for (let i = to - 1; i >= from; i--) {
+    let node = previous.get(i);
+    if (!node) { node = render(i); previous.set(i, node); created++; }
+    if (node.parentNode !== container || node.nextSibling !== next) container.insertBefore(node, next);
+    next = node;
+  }
+  return created;
+}
+
 export class VirtualList {
   constructor({ scroller, rowHeight, count, render, className = '' }) {
     this.scroller = scroller;
@@ -401,6 +459,7 @@ export class VirtualList {
     this.inner = h('div', { class: 'vlist-inner' });
     this.el.append(this.inner);
     this.el.style.height = count * rowHeight + 'px';
+    this.nodes = new Map();
     this.from = -1;
     this.to = -1;
     this.frame = 0;
@@ -437,10 +496,8 @@ export class VirtualList {
     if (!force && from === this.from && to === this.to) return;
     this.from = from;
     this.to = to;
-    const rows = [];
-    for (let i = from; i < to; i++) rows.push(this.render(i));
     this.inner.style.transform = `translateY(${from * this.rowHeight}px)`;
-    this.inner.replaceChildren(...rows);
+    patchVisible(this.inner, this.nodes, from, to, this.render, force);
   }
 
   refresh() { this.update(true); }
@@ -454,8 +511,8 @@ export class VirtualList {
 
 /**
  * A grid of covers where only the rows near the screen exist, like VirtualList. The columns are the
- * stylesheet's own (.grid fills the width with --card-wide cells); rows are as tall as the tallest
- * card drawn so far, since a tagged playlist runs taller than a plain album.
+ * stylesheet's own (.grid fills the width with --card cells); rows are as tall as the tallest card
+ * measured for the current column layout.
  */
 export class VirtualGrid {
   constructor({ scroller, count, render }) {
@@ -467,7 +524,10 @@ export class VirtualGrid {
     this.el.append(this.inner);
     this.cols = 1;
     this.rowHeight = 0;
-    this.width = 0;
+    this.width = -1;
+    this.pitch = 0;
+    this.rowGap = 0;
+    this.nodes = new Map();
     this.from = -1;
     this.to = -1;
     this.frame = 0;
@@ -488,36 +548,56 @@ export class VirtualGrid {
   update(force = false) {
     if (!this.el.isConnected) { if (this.drawn) this.destroy(); return; }
     this.drawn = true;
-    const style = getComputedStyle(this.inner);
-    const card = parseFloat(style.getPropertyValue('--card')) || 150;
-    const colGap = parseFloat(style.columnGap) || 20;
-    const rowGap = parseFloat(style.rowGap) || 26;
-    this.width = this.el.clientWidth;
-    // The same count CSS's auto-fill arrives at.
-    const cols = Math.max(1, Math.floor((this.width + colGap) / (card + colGap)));
-    if (cols !== this.cols) { this.cols = cols; force = true; }
-    const rows = Math.ceil(this.count / cols);
-    const pitch = (this.rowHeight || card + 60) + rowGap;
-    const top = this.el.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
-    const from = Math.max(0, Math.floor(-top / pitch) - 1);
-    const to = Math.min(rows, Math.ceil((this.scroller.clientHeight - top) / pitch) + 1);
+    const width = this.el.clientWidth;
+    let measure = force;
+    if (force || width !== this.width || !this.pitch) {
+      const style = getComputedStyle(this.inner);
+      const card = parseFloat(style.getPropertyValue('--card')) || 150;
+      const colGap = parseFloat(style.columnGap) || 20;
+      this.rowGap = parseFloat(style.rowGap) || 26;
+      this.estimate = card + 60;
+      this.width = width;
+      const cols = Math.max(1, Math.floor((width + colGap) / (card + colGap)));
+      if (cols !== this.cols) {
+        this.cols = cols;
+        this.rowHeight = 0;
+        force = measure = true;
+      }
+      this.pitch = (this.rowHeight || this.estimate) + this.rowGap;
+    }
+    let rowGap = this.rowGap;
+    let rows = Math.ceil(this.count / this.cols);
+    let top = this.el.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top;
+    let pitch = this.pitch;
+    let from = Math.max(0, Math.floor(-top / pitch) - 1);
+    let to = Math.min(rows, Math.ceil((this.scroller.clientHeight - top) / pitch) + 1);
+    let created = 0;
     if (force || from !== this.from || to !== this.to) {
       this.from = from;
       this.to = to;
-      const cells = [];
-      for (let i = from * cols; i < Math.min(this.count, to * cols); i++) cells.push(this.render(i));
-      this.inner.replaceChildren(...cells);
+      this.inner.style.transform = `translateY(${from * pitch}px)`;
+      created = patchVisible(this.inner, this.nodes, from * this.cols, Math.min(this.count, to * this.cols), this.render, force);
     }
-    const tallest = Math.max(this.rowHeight, ...[...this.inner.children].map((cell) => cell.offsetHeight));
-    if (tallest !== this.rowHeight) {
-      this.rowHeight = tallest;
-      this.update(true);
-      return;
+    if (measure || created || !this.rowHeight) {
+      if (this.rowHeight) this.inner.style.gridAutoRows = '';
+      let tallest = 0;
+      for (let i = 0; i < this.inner.children.length; i++) tallest = Math.max(tallest, this.inner.children[i].offsetHeight);
+      if (tallest > this.rowHeight) this.rowHeight = tallest;
+      this.inner.style.gridAutoRows = this.rowHeight ? `${this.rowHeight}px` : '';
+      pitch = this.pitch = (this.rowHeight || this.estimate) + rowGap;
+      this.el.style.height = `${Math.max(0, rows * pitch - rowGap)}px`;
+      // Taller rows can change the visible window (or column count changed the offsets).
+      from = Math.max(0, Math.floor(-top / pitch) - 1);
+      to = Math.min(rows, Math.ceil((this.scroller.clientHeight - top) / pitch) + 1);
+      if (from !== this.from || to !== this.to) {
+        this.from = from;
+        this.to = to;
+        patchVisible(this.inner, this.nodes, from * this.cols, Math.min(this.count, to * this.cols), this.render, false);
+      }
+      this.inner.style.transform = `translateY(${this.from * pitch}px)`;
+    } else if (this.el.style.height !== `${Math.max(0, rows * pitch - rowGap)}px`) {
+      this.el.style.height = `${Math.max(0, rows * pitch - rowGap)}px`;
     }
-    // Until a card has been measured, rows are as tall as CSS makes them (0px would stack them).
-    this.inner.style.gridAutoRows = this.rowHeight ? `${this.rowHeight}px` : '';
-    this.inner.style.transform = `translateY(${from * pitch}px)`;
-    this.el.style.height = `${Math.max(0, rows * pitch - rowGap)}px`;
   }
 
   destroy() {

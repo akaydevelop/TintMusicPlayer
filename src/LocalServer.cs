@@ -1,5 +1,7 @@
+using System.Buffers;
 using System.Diagnostics;
 using System.Drawing;
+using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -52,6 +54,16 @@ sealed class LocalServer : IDisposable
     readonly Updater _updater;
     readonly string _webRoot;
     HttpListener? _listener;
+
+    sealed record StaticEntry(long Ticks, long Length, string ETag, byte[] Raw, byte[]? Brotli);
+    readonly object _staticGate = new();
+    readonly Dictionary<string, StaticEntry> _staticCache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly HashSet<string> TextAssets = new(StringComparer.OrdinalIgnoreCase) { ".js", ".css", ".html", ".svg", ".json" };
+
+    readonly object _libraryJsonGate = new();
+    byte[]? _libraryJson;
+    int _libraryJsonVersion = -1, _libraryJsonProtected = -1;
+    bool _libraryJsonScanning;
 
     public int Port { get; private set; }
     public string Origin => $"http://127.0.0.1:{Port}";
@@ -172,7 +184,51 @@ sealed class LocalServer : IDisposable
             return;
         }
         res.AddHeader("Cache-Control", "no-cache");
-        await SendFile(req, res, file, Mime.GetValueOrDefault(Path.GetExtension(file), "application/octet-stream"));
+        var ext = Path.GetExtension(file);
+        var info = new FileInfo(file);
+        var entry = StaticAsset(file, info.LastWriteTimeUtc.Ticks, info.Length, TextAssets.Contains(ext));
+        res.AddHeader("ETag", entry.ETag);
+        if (string.Equals(req.Headers["If-None-Match"], entry.ETag, StringComparison.Ordinal))
+        {
+            res.StatusCode = 304;
+            return;
+        }
+        var br = entry.Brotli != null && (req.Headers["Accept-Encoding"]?.Contains("br", StringComparison.OrdinalIgnoreCase) == true);
+        var payload = br ? entry.Brotli! : entry.Raw;
+        if (br)
+        {
+            res.AddHeader("Content-Encoding", "br");
+            res.AddHeader("Vary", "Accept-Encoding");
+        }
+        res.ContentType = Mime.GetValueOrDefault(ext, "application/octet-stream");
+        res.ContentLength64 = payload.Length;
+        if (req.HttpMethod != "HEAD") await res.OutputStream.WriteAsync(payload);
+    }
+
+    StaticEntry StaticAsset(string file, long ticks, long length, bool compressible, bool wantBrotli = true)
+    {
+        bool needBrotli = compressible && wantBrotli;
+        lock (_staticGate)
+        {
+            if (_staticCache.TryGetValue(file, out var cached) && cached.Ticks == ticks && cached.Length == length
+                && (!needBrotli || cached.Brotli != null)) return cached;
+        }
+        var raw = File.ReadAllBytes(file);
+        byte[]? compressed = null;
+        if (needBrotli)
+        {
+            using var ms = new MemoryStream();
+            using (var brotli = new BrotliStream(ms, CompressionLevel.Fastest, leaveOpen: true)) brotli.Write(raw, 0, raw.Length);
+            compressed = ms.ToArray();
+        }
+        var fresh = new StaticEntry(ticks, length, $"\"{ticks:x}-{length:x}\"", raw, compressed);
+        lock (_staticGate)
+        {
+            // Only real files inside wwwroot reach here; still bound the dictionary defensively.
+            if (_staticCache.Count > 128) _staticCache.Clear();
+            _staticCache[file] = fresh;
+        }
+        return fresh;
     }
 
     async Task ServeMedia(HttpListenerRequest req, HttpListenerResponse res, string id)
@@ -185,6 +241,28 @@ sealed class LocalServer : IDisposable
         }
         res.AddHeader("Cache-Control", "no-store");
         await SendFile(req, res, track.Path, Mime.GetValueOrDefault(Path.GetExtension(track.Path), "application/octet-stream"));
+    }
+
+    // ---- direct in-process responses for PageBridge (skips HttpListener + HttpClient loopback) --------
+
+    public sealed record DirectAsset(int Status, string? ContentType, byte[]? Body, string? ETag, string? CacheControl);
+
+    public byte[] LibraryJsonBytes() => LibraryJson();
+
+    public DirectAsset StaticDirect(string path, string? ifNoneMatch)
+    {
+        var rel = string.IsNullOrEmpty(path) ? "index.html" : path.TrimStart('/');
+        var full = Path.GetFullPath(Path.Combine(_webRoot, rel.Replace('/', Path.DirectorySeparatorChar)));
+        if (!full.StartsWith(_webRoot + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase) || !File.Exists(full))
+            return new DirectAsset(404, null, Array.Empty<byte>(), null, "no-cache");
+
+        var ext = Path.GetExtension(full);
+        var info = new FileInfo(full);
+        var entry = StaticAsset(full, info.LastWriteTimeUtc.Ticks, info.Length, TextAssets.Contains(ext), wantBrotli: false);
+        if (ifNoneMatch != null && string.Equals(ifNoneMatch, entry.ETag, StringComparison.Ordinal))
+            return new DirectAsset(304, null, Array.Empty<byte>(), entry.ETag, "no-cache");
+        // Raw uncompressed bytes handed straight to WebView2: no loopback socket and no decompression.
+        return new DirectAsset(200, Mime.GetValueOrDefault(ext, "application/octet-stream"), entry.Raw, entry.ETag, "no-cache");
     }
 
     async Task ServeArt(HttpListenerRequest req, HttpListenerResponse res, string key)
@@ -227,13 +305,20 @@ sealed class LocalServer : IDisposable
         if (req.HttpMethod == "HEAD") return;
 
         stream.Position = start;
-        var buffer = new byte[64 * 1024];
-        while (remaining > 0)
+        var buffer = ArrayPool<byte>.Shared.Rent(64 * 1024);
+        try
         {
-            int read = await stream.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)));
-            if (read == 0) break;
-            await res.OutputStream.WriteAsync(buffer.AsMemory(0, read));
-            remaining -= read;
+            while (remaining > 0)
+            {
+                int read = await stream.ReadAsync(buffer.AsMemory(0, (int)Math.Min(buffer.Length, remaining)));
+                if (read == 0) break;
+                await res.OutputStream.WriteAsync(buffer.AsMemory(0, read));
+                remaining -= read;
+            }
+        }
+        finally
+        {
+            ArrayPool<byte>.Shared.Return(buffer);
         }
     }
 
@@ -274,8 +359,13 @@ sealed class LocalServer : IDisposable
         switch (route)
         {
             case "library":
-                await WriteJson(res, LibraryPayload());
+            {
+                var jsonBytes = LibraryJson();
+                res.ContentType = "application/json; charset=utf-8";
+                res.ContentLength64 = jsonBytes.Length;
+                await res.OutputStream.WriteAsync(jsonBytes);
                 return;
+            }
 
             case "library/status":
                 await WriteJson(res, new { version = _library.Version, scanning = _library.Scanning, done = _library.Done, total = _library.Total });
@@ -654,6 +744,23 @@ sealed class LocalServer : IDisposable
         res.ContentType = "text/html; charset=utf-8";
         res.ContentLength64 = bytes.Length;
         await res.OutputStream.WriteAsync(bytes);
+    }
+
+    byte[] LibraryJson()
+    {
+        lock (_libraryJsonGate)
+        {
+            int version = _library.Version, count = _library.Protected;
+            bool scanning = _library.Scanning;
+            if (_libraryJson == null || version != _libraryJsonVersion || count != _libraryJsonProtected || scanning != _libraryJsonScanning)
+            {
+                _libraryJson = JsonSerializer.SerializeToUtf8Bytes(LibraryPayload(), Json);
+                _libraryJsonVersion = version;
+                _libraryJsonProtected = count;
+                _libraryJsonScanning = scanning;
+            }
+            return _libraryJson;
+        }
     }
 
     object LibraryPayload()

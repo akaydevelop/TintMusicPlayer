@@ -11,7 +11,8 @@ export const LIKED_HREF = collection.LIKED_HREF;
 
 const listeners = new Set();
 export const onChange = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
-const emit = () => listeners.forEach((fn) => fn());
+let rev = 0; // bumps on every like/shelf change so derived indexes can be cached between them
+const emit = () => { rev++; listeners.forEach((fn) => fn()); };
 
 // Optimistic heart state while a platform API call is in flight (keyed by track.id).
 const pending = new Map();
@@ -29,9 +30,7 @@ export function warm() {
   if (spotify.isSignedIn()) spotify.librarySongs();
 }
 
-/** Normalized "title + primary artist" fingerprint for cross-platform deduplication. */
-function songKey(t) {
-  if (!t?.title) return '';
+function songKeyRaw(t) {
   const title = t.title.toLowerCase()
     .replace(/\s*[\(\[](?:feat\.?|ft\.?|with|remaster(?:ed)?|live|version|radio edit|deluxe|bonus)[^\)\]]*[\)\]]/gi, '')
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
@@ -41,47 +40,104 @@ function songKey(t) {
   return title ? `${title}\u0001${artist}` : '';
 }
 
-function sameTrack(a, b) {
-  if (!a || !b) return false;
-  if (a.id && b.id && a.id === b.id) return true;
-  if (a.appleId && b.appleId && a.appleId === b.appleId) return true;
-  if (a.youtubeId && b.youtubeId && a.youtubeId === b.youtubeId) return true;
-  if (a.spotifyId && b.spotifyId && a.spotifyId === b.spotifyId) return true;
-  return false;
+function songKeyMemo(t) {
+  if (!t?.title) return '';
+  const cached = keyMemo.get(t);
+  if (cached !== undefined) return cached;
+  const key = songKeyRaw(t);
+  keyMemo.set(t, key);
+  return key;
 }
+const keyMemo = new WeakMap();
 
 /** Raw per-source liked tracks (triggering loads when signed in). */
+let rawCache = { rev: -1, value: null };
 function rawSources() {
-  const local = collection.liked()?.tracks || [];
-  const am = apple.isSignedIn() ? apple.favoriteSongs() : null;
-  const yt = youtube.isSignedIn() ? youtube.librarySongs() : null;
-  const sp = spotify.isSignedIn() ? spotify.librarySongs() : null;
-  return { local, apple: am, youtube: yt, spotify: sp };
+  if (rawCache.rev !== rev) {
+    rawCache = {
+      rev,
+      value: {
+        local: collection.liked()?.tracks || [],
+        apple: apple.isSignedIn() ? apple.favoriteSongs() : null,
+        youtube: youtube.isSignedIn() ? youtube.librarySongs() : null,
+        spotify: spotify.isSignedIn() ? spotify.librarySongs() : null,
+      },
+    };
+  }
+  return rawCache.value;
 }
+
+// O(1) lookup indexes, rebuilt once per change instead of scanning thousands of likes per row.
+let indexCache = { rev: -1 };
+function buildIndex(list) {
+  const ids = new Set(), apple = new Set(), yt = new Set(), sp = new Set();
+  const keys = new Set();
+  for (const t of list || []) {
+    if (!t) continue;
+    if (t.id) ids.add(t.id);
+    if (t.appleId) apple.add(t.appleId);
+    if (t.youtubeId) yt.add(t.youtubeId);
+    if (t.spotifyId) sp.add(t.spotifyId);
+    const key = songKeyMemo(t);
+    if (key) keys.add(key);
+  }
+  return { ids, apple, yt, sp, keys };
+}
+function indexes() {
+  if (indexCache.rev === rev) return indexCache;
+  const raw = rawSources();
+  const am = raw.apple ? buildIndex(raw.apple.items) : null;
+  const yt = raw.youtube ? buildIndex(raw.youtube.items) : null;
+  const sp = raw.spotify ? buildIndex(raw.spotify.items) : null;
+  const crossKeys = new Set();
+  for (const part of [am, sp, yt]) if (part) for (const key of part.keys) crossKeys.add(key);
+  indexCache = { rev, local: buildIndex(raw.local), am, yt, sp, crossKeys };
+  return indexCache;
+}
+const hasAnyId = (ix, track) => !!ix && (
+  (track.id && ix.ids.has(track.id)) ||
+  (track.appleId && ix.apple.has(track.appleId)) ||
+  (track.youtubeId && ix.yt.has(track.youtubeId)) ||
+  (track.spotifyId && ix.sp.has(track.spotifyId))
+);
 
 /** Whether `track` is liked on its native platform, in Tint, or in another signed-in platform's Liked list. */
 export function isLiked(track) {
   if (!track?.id) return false;
   if (pending.has(track.id)) return pending.get(track.id);
-  const { local, apple: am, youtube: yt, spotify: sp } = rawSources();
-  if (local.some((t) => sameTrack(t, track))) return true;
-  if (track.source === 'apple' && am?.items.some((t) => sameTrack(t, track))) return true;
-  if (track.source === 'youtube' && yt?.items.some((t) => sameTrack(t, track))) return true;
-  if (track.source === 'spotify' && sp?.items.some((t) => sameTrack(t, track))) return true;
-  // Also match across platforms by normalized title+artist if liked elsewhere.
-  const key = songKey(track);
-  if (!key) return false;
-  for (const list of [am?.items, sp?.items, yt?.items]) {
-    if (list?.some((t) => songKey(t) === key)) return true;
-  }
-  return false;
+  const ix = indexes();
+  if (hasAnyId(ix.local, track)) return true;
+  if (track.source === 'apple' && hasAnyId(ix.am, track)) return true;
+  if (track.source === 'youtube' && hasAnyId(ix.yt, track)) return true;
+  if (track.source === 'spotify' && hasAnyId(ix.sp, track)) return true;
+  const key = songKeyMemo(track);
+  return !!key && ix.crossKeys.has(key);
 }
 
 /**
  * Returns the merged Liked songs across all signed-in platforms + Tint's local likes,
  * deduplicated while preferring the user's main service.
  */
+const mergedCache = new Map();
+let mergedRev = -1;
 export function merged({ source = 'all' } = {}) {
+  if (mergedRev !== rev) { mergedCache.clear(); mergedRev = rev; }
+  const cacheKey = `${source}\u0000${prefs.mainService}`;
+  let result = mergedCache.get(cacheKey);
+  if (!result) {
+    result = computeMerged(source);
+    mergedCache.set(cacheKey, result);
+  }
+  return {
+    ...result,
+    tracks: result.tracks.slice(),
+    activeSources: result.activeSources.slice(),
+    loading: result.loading.slice(),
+    counts: { ...result.counts },
+  };
+}
+
+function computeMerged(source) {
   const raw = rawSources();
   const order = [prefs.mainService, 'apple', 'spotify', 'youtube', 'local']
     .filter((s, i, arr) => s && ['apple', 'spotify', 'youtube', 'local'].includes(s) && arr.indexOf(s) === i);
@@ -125,7 +181,7 @@ export function merged({ source = 'all' } = {}) {
   for (const src of order) {
     for (const track of buckets[src] || []) {
       if (pending.get(track.id) === false) continue;
-      const key = songKey(track) || track.id;
+      const key = songKeyMemo(track) || track.id;
       const existing = byKey.get(key);
       if (existing) {
         if (!existing.likedSources.includes(src)) existing.likedSources.push(src);
@@ -216,31 +272,29 @@ export async function toggleLike(track) {
       }
     } else {
       const { local, apple: am, youtube: yt, spotify: sp } = rawSources();
-      const key = songKey(track);
-      const matchIn = (list) => list?.find((t) => sameTrack(t, track) || (key && songKey(t) === key));
+      const key = songKeyMemo(track);
+      const sameIds = (a, b) => (a.id && b.id && a.id === b.id)
+        || (a.appleId && b.appleId && a.appleId === b.appleId)
+        || (a.youtubeId && b.youtubeId && a.youtubeId === b.youtubeId)
+        || (a.spotifyId && b.spotifyId && a.spotifyId === b.spotifyId);
+      const matchIn = (list) => list?.find((t) => sameIds(t, track) || (key && songKeyMemo(t) === key));
 
-      if (local.some((t) => sameTrack(t, track) || (key && songKey(t) === key))) {
+      if (local.some((t) => sameIds(t, track) || (key && songKeyMemo(t) === key))) {
         const hit = matchIn(local);
         if (hit) collection.removeTrack(LIKED_HREF, hit.id);
         synced.push('Tint');
       }
       if (apple.isSignedIn()) {
         const hit = track.source === 'apple' ? track : matchIn(am?.items);
-        if (hit && (track.source === 'apple' || matchIn(am?.items))) {
-          tasks.push(apple.setLiked(hit, false).then(() => synced.push('Apple Music')));
-        }
+        if (hit) tasks.push(apple.setLiked(hit, false).then(() => synced.push('Apple Music')));
       }
       if (youtube.isSignedIn()) {
         const hit = track.source === 'youtube' ? track : matchIn(yt?.items);
-        if (hit && (track.source === 'youtube' || matchIn(yt?.items))) {
-          tasks.push(youtube.setLiked(hit, false).then(() => synced.push('YouTube Music')));
-        }
+        if (hit) tasks.push(youtube.setLiked(hit, false).then(() => synced.push('YouTube Music')));
       }
       if (spotify.isSignedIn()) {
         const hit = track.source === 'spotify' ? track : matchIn(sp?.items);
-        if (hit && (track.source === 'spotify' || matchIn(sp?.items))) {
-          tasks.push(spotify.setLiked(hit, false).then(() => synced.push('Spotify')));
-        }
+        if (hit) tasks.push(spotify.setLiked(hit, false).then(() => synced.push('Spotify')));
       }
     }
 

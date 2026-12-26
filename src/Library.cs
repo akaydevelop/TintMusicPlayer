@@ -35,7 +35,7 @@ sealed class Track
 }
 
 /// <summary>The music files on this PC: scanned once, cached, and kept fresh by folder watchers.</summary>
-sealed class Library : IDisposable
+sealed partial class Library : IDisposable
 {
     static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -43,7 +43,7 @@ sealed class Library : IDisposable
     };
 
     static readonly string[] FolderArtNames = { "cover", "folder", "front", "album", "artwork" };
-    static readonly string[] ImageExtensions = { ".jpg", ".jpeg", ".png" };
+    static readonly HashSet<string> ImageExtensions = new(StringComparer.OrdinalIgnoreCase) { ".jpg", ".jpeg", ".png" };
 
     // An album with no picture in its files or beside them takes its cover from Apple's public
     // catalog by name (CoverLookup). Its ArtSource is this prefix, the artist and the album.
@@ -59,6 +59,7 @@ sealed class Library : IDisposable
     volatile Track[] _tracks = Array.Empty<Track>();
     Dictionary<string, Track> _byId = new();
     Dictionary<string, string> _artSources = new();
+    ulong _fingerprint;
     readonly ConcurrentDictionary<string, DateTime> _onlineMisses = new();
     bool _scanning, _rescanQueued;
 
@@ -78,17 +79,25 @@ sealed class Library : IDisposable
         _debounce = new System.Threading.Timer(_ => Rescan(), null, Timeout.Infinite, Timeout.Infinite);
     }
 
+    static Track[]? ReadCached()
+    {
+        try { return JsonSerializer.Deserialize<Track[]>(File.ReadAllBytes(Paths.LibraryFile)); }
+        catch { return null; }
+    }
+
     public void Start()
     {
-        try
-        {
-            var cached = JsonSerializer.Deserialize<Track[]>(File.ReadAllText(Paths.LibraryFile));
-            if (cached != null) Publish(cached);
-        }
-        catch
-        {
-            // No cache yet, or it's from an older version. The scan below rebuilds it.
-        }
+        // Runs on the host's startup thread (Chrome host).
+        var cached = ReadCached();
+        if (cached != null) Publish(cached);
+        Rescan();
+    }
+
+    /// <summary>Reads and deserializes the cached library off the caller's thread so window creation isn't held up.</summary>
+    public async Task StartAsync()
+    {
+        var cached = await Task.Run(ReadCached).ConfigureAwait(false);
+        if (cached != null) Publish(cached);
         Rescan();
     }
 
@@ -117,8 +126,9 @@ sealed class Library : IDisposable
             lock (_gate)
             {
                 if (_rescanQueued) { _rescanQueued = false; continue; }
+                // Version only advances when the tracks themselves change (Publish), so a scan that
+                // finds nothing new doesn't make every client download and rebuild the whole library.
                 _scanning = false;
-                Version++;
                 return;
             }
         }
@@ -178,14 +188,19 @@ sealed class Library : IDisposable
         });
 
         var tracks = bag.ToArray();
+        // Canonical order keeps the fingerprint and the on-disk cache stable between scans.
+        Array.Sort(tracks, (a, b) => string.CompareOrdinal(a.Id, b.Id));
         AssignArt(tracks);
+        var fingerprint = Fingerprint(tracks, protectedCount);
+        if (fingerprint == _fingerprint) return;
+
         Protected = protectedCount;
         Publish(tracks);
 
         try
         {
             var tmp = Paths.LibraryFile + ".tmp";
-            File.WriteAllText(tmp, JsonSerializer.Serialize(tracks));
+            File.WriteAllBytes(tmp, JsonSerializer.SerializeToUtf8Bytes(tracks));
             File.Move(tmp, Paths.LibraryFile, overwrite: true);
         }
         catch
@@ -261,7 +276,7 @@ sealed class Library : IDisposable
         if (track.TrackNo == 0)
         {
             // "05 Caramel" or "1-05 Caramel": the number in front is the track's place on the album.
-            var m = System.Text.RegularExpressions.Regex.Match(System.IO.Path.GetFileNameWithoutExtension(file.Name), @"^(?:(\d{1,2})-)?(\d{1,3})[ ._-]");
+            var m = TrackPrefixRegex().Match(System.IO.Path.GetFileNameWithoutExtension(file.Name));
             if (m.Success)
             {
                 track.TrackNo = int.Parse(m.Groups[2].Value);
@@ -292,7 +307,7 @@ sealed class Library : IDisposable
                 try
                 {
                     source = Directory.EnumerateFiles(group.Key.Dir)
-                        .Where(f => ImageExtensions.Contains(System.IO.Path.GetExtension(f).ToLowerInvariant()))
+                        .Where(f => ImageExtensions.Contains(System.IO.Path.GetExtension(f)))
                         .OrderBy(f => Array.IndexOf(FolderArtNames, System.IO.Path.GetFileNameWithoutExtension(f).ToLowerInvariant()) is var i && i >= 0 ? i : 99)
                         .FirstOrDefault();
                 }
@@ -344,9 +359,36 @@ sealed class Library : IDisposable
             _tracks = tracks;
             _byId = byId;
             _artSources = art;
+            _fingerprint = Fingerprint(tracks, Protected);
             Version++;
         }
     }
+
+    static ulong Fingerprint(Track[] tracks, int protectedCount)
+    {
+        ulong hash = 14695981039346656037UL;
+        void Bytes(string? s)
+        {
+            if (s != null) foreach (char c in s) { hash ^= c; hash *= 1099511628211UL; }
+            hash ^= 0xFF; hash *= 1099511628211UL;
+        }
+        void Number(long n) { hash ^= unchecked((ulong)n); hash *= 1099511628211UL; }
+
+        Number(tracks.Length);
+        foreach (var t in tracks)
+        {
+            Bytes(t.Id); Bytes(t.Path); Number(t.Size); Number(t.MTime); Number(t.Added);
+            Bytes(t.Title); Bytes(t.Artist); Bytes(t.AlbumArtist); Bytes(t.Album); Bytes(t.Genre);
+            Number(t.TrackNo); Number(t.DiscNo); Number(t.Year);
+            Number(BitConverter.DoubleToInt64Bits(t.Duration)); Number(t.HasArt ? 1 : 0);
+            Bytes(t.ArtKey); Bytes(t.ArtSource); Number(t.Playable ? 1 : 0); Bytes(t.Reason); Number(t.Reader);
+        }
+        Number(protectedCount);
+        return hash;
+    }
+
+    [System.Text.RegularExpressions.GeneratedRegex(@"^(?:(\d{1,2})-)?(\d{1,3})[ ._-]")]
+    private static partial System.Text.RegularExpressions.Regex TrackPrefixRegex();
 
     // ---- artwork -------------------------------------------------------------------------------
 
@@ -380,7 +422,7 @@ sealed class Library : IDisposable
                 try { data = await Http.GetByteArrayAsync(url.Replace("512x512", "640x640")); }
                 catch { _onlineMisses[key] = DateTime.UtcNow; return null; }
             }
-            else if (ImageExtensions.Contains(System.IO.Path.GetExtension(source).ToLowerInvariant()))
+            else if (ImageExtensions.Contains(System.IO.Path.GetExtension(source)))
             {
                 data = await File.ReadAllBytesAsync(source);
             }
@@ -472,13 +514,16 @@ sealed class Library : IDisposable
                     };
                     FileSystemEventHandler changed = (_, e) =>
                     {
-                        if (e.FullPath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase)) return;
+                        if (e.FullPath.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase) || !WatchedFile(e.FullPath)) return;
                         _debounce.Change(4000, Timeout.Infinite);
                     };
                     w.Created += changed;
                     w.Deleted += changed;
                     w.Changed += changed;
-                    w.Renamed += (_, _) => _debounce.Change(4000, Timeout.Infinite);
+                    w.Renamed += (_, e) =>
+                    {
+                        if (WatchedFile(e.FullPath) || WatchedFile(e.OldFullPath)) _debounce.Change(4000, Timeout.Infinite);
+                    };
                     w.EnableRaisingEvents = true;
                     _watchers.Add(w);
                 }
@@ -491,6 +536,12 @@ sealed class Library : IDisposable
     }
 
     // ---- helpers -------------------------------------------------------------------------------
+
+    static bool WatchedFile(string path)
+    {
+        var ext = System.IO.Path.GetExtension(path);
+        return string.IsNullOrEmpty(ext) || AudioExtensions.Contains(ext) || ImageExtensions.Contains(ext);
+    }
 
     static string? FirstNonEmpty(params string?[] values) =>
         values.FirstOrDefault(v => !string.IsNullOrWhiteSpace(v))?.Trim();

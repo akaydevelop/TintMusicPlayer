@@ -61,6 +61,7 @@ function build(payload) {
   for (const album of byAlbum.values()) {
     album.tracks.sort((a, b) => a.discNo - b.discNo || a.trackNo - b.trackNo || compareText(a.title, b.title));
     album.count = album.tracks.length;
+    album.haystack = `${album.title}\n${album.artist}`.toLowerCase();
   }
 
   tracks.sort((a, b) => compareText(a.artist, b.artist) || compareText(a.album, b.album) || a.discNo - b.discNo || a.trackNo - b.trackNo || compareText(a.title, b.title));
@@ -114,6 +115,6 @@ export function searchLocal(term) {
   const matches = (text) => words.every((w) => text.includes(w));
   return {
     songs: local.tracks.filter((t) => matches(t.haystack)).slice(0, 60),
-    albums: local.albums.filter((a) => matches(`${a.title}\n${a.artist}`.toLowerCase())).slice(0, 18),
+    albums: local.albums.filter((a) => matches(a.haystack)).slice(0, 18),
   };
 }

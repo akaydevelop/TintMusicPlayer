@@ -57,6 +57,8 @@
   let queued = null;    // starts the song asked for, once the last has faded out
   let adTold = false;   // an advert has been reported for the song asked for
   let fadingOutUntil = 0; // a stopped song is still fading out under the next one until then
+  let gate = null;        // { token, at, ms }: silent until the newly asked video's own media is loaded
+  let mediaToken = 0;    // bumps on loadstart/loadedmetadata of a media resource in the site's player
 
   // Equal power, the same as Tint's own fades, so a crossfade from here matches one from there.
   const loudness = () => (level === null ? null : Math.round(level * Math.sin(gain * Math.PI / 2)));
@@ -111,6 +113,18 @@
     app().handleNavigationEndpoint({ watchEndpoint: { videoId: id } });
   }
 
+  function tellState(p, id, stateText, fmt) {
+    const now = {
+      is: 'state', id,
+      state: stateText,
+      time: Math.round(p.getCurrentTime() * 4) / 4,
+      duration: Math.round(p.getDuration() || 0),
+      format: fmt,
+    };
+    const text = JSON.stringify(now);
+    if (text !== told) { told = text; say(now); }
+  }
+
   function watch() {
     const p = player();
     if (!p) return;
@@ -132,47 +146,71 @@
     const id = p.getVideoData()?.video_id;
     const state = p.getPlayerState(); // 1 playing, 2 paused, 3 buffering, 0 ended, -1 and 5 not started
 
-    if (id !== wanted && !seen && asked < 4 && Date.now() - askedAt > 2500) {
-      // Asked while it was busy (just after opening, say), the site can let a request drop. Ask again.
-      open(wanted);
-      return;
-    }
     if (id !== wanted) {
-      // After a song the site moves on to one it picked. That isn't Tint's next song, so hold it there.
-      if (seen && id && (state === 1 || state === 3)) p.pauseVideo();
-      if (seen && id && !finished) { finished = true; say({ is: 'ended', id: wanted }); }
+      // Never let the site's own next pick (or the previous song while a new one loads) sound.
+      if (id && (state === 1 || state === 3)) p.pauseVideo();
+      if (!seen && asked < 4 && Date.now() - askedAt > 2500) {
+        // Asked while it was busy (just after opening, say), the site can let a request drop. Ask again.
+        open(wanted);
+        return;
+      }
+      if (seen && id && !finished) { finished = true; gate = null; fade(0, 0); say({ is: 'ended', id: wanted }); }
       return;
     }
     seen = true;
+    // The seek into a song about to start happens while it is still silent.
     if (initialPosition !== null && (state === 1 || state === 2 || state === 5)) {
       if (initialPosition > 0.5) p.seekTo(initialPosition, true);
       initialPosition = null;
     }
+
+    // Silent transition gate: the API's video id can already say `wanted` while the <video> element
+    // is still sounding a stale buffer or the site's own autoplay pick. Stay at volume 0 until the
+    // new media has loaded (or a short safety timeout passes).
+    if (gate) {
+      const fresh = mediaToken > gate.token || Date.now() - gate.at > 900;
+      const ready = holding ? (state === 2 && fresh) : (state === 1 && fresh);
+      if (!ready) {
+        if (holding && state === 1) p.pauseVideo();
+        else if (!holding && (state === -1 || state === 5) && Date.now() - gate.at > 250) p.playVideo();
+        if (gain !== 0) fade(0, 0);
+        const zero = loudness();
+        if (zero !== null && p.getVolume() !== zero) p.setVolume(zero);
+        tellState(p, id, holding ? 'paused' : 'loading', null);
+        return;
+      }
+      const fadeMs = holding ? 0 : (gate.ms || 120);
+      gate = null;
+      fade(holding ? 0 : 1, fadeMs);
+    }
+
+    // Once a song has ended, hold it silent and paused. The site never gets a chance to sound its
+    // own next recommendation while Tint is choosing/loading the next song.
+    if (finished) {
+      if (gain !== 0) fade(0, 0);
+      const zero = loudness();
+      if (zero !== null && p.getVolume() !== zero) p.setVolume(zero);
+      if (state === 1 || state === 3) p.pauseVideo();
+      return;
+    }
+    if (state === 0) {
+      finished = true;
+      gate = null;
+      fade(0, 0);
+      monitor(true); // keep guarding until the next load/stop rather than switching the guard off
+      say({ is: 'ended', id });
+      return;
+    }
+
     if (holding && state === 1 && gain === 0) p.pauseVideo();
-    if (finished) return;
     // The site keeps a volume of its own and puts it back with each song. Tint's is the one that counts.
     const loud = loudness();
     if (loud !== null && p.getVolume() !== loud) p.setVolume(loud);
     if (state === 1 && fadeIn && !holding) { fade(1, fadeIn); fadeIn = 0; }
     // With nobody having clicked in this page, the site loads a song and then waits to be told to play it.
     if ((state === -1 || state === 5) && !holding) p.playVideo();
-    if (state === 0) {
-      finished = true;
-      monitor(false);
-      say({ is: 'ended', id });
-      return;
-    }
 
-    const now = {
-      is: 'state', id,
-      // A pause still fading out is a pause already, as far as Tint is concerned.
-      state: holding || state === 2 ? 'paused' : state === 1 ? 'playing' : 'loading',
-      time: Math.round(p.getCurrentTime() * 4) / 4,
-      duration: Math.round(p.getDuration() || 0),
-      format: state === 1 ? format(p) : null,
-    };
-    const text = JSON.stringify(now);
-    if (text !== told) { told = text; say(now); }
+    tellState(p, id, holding || state === 2 ? 'paused' : state === 1 ? 'playing' : 'loading', state === 1 ? format(p) : null);
   }
 
   window.chrome.webview.addEventListener('message', (event) => {
@@ -196,37 +234,47 @@
       const go = () => {
         const again = p.getVideoData()?.video_id === ask.id;
         wanted = ask.id;
-        fadeIn = ms;
+        fadeIn = 0;
         seen = again;
         finished = false;
         holding = ask.autoplay === false;
         initialPosition = Number(ask.at) || 0;
-        if (holding) fade(0, 0);
         adTold = false;
         monitor(true);
         asked = 0;
         told = '';
         // The song that is already loaded (repeat, or the same one picked again) only needs rewinding.
-        if (again) { p.seekTo(initialPosition, true); initialPosition = null; if (holding) p.pauseVideo(); else p.playVideo(); }
-        else open(ask.id);
+        if (again) {
+          gate = null;
+          p.seekTo(initialPosition, true);
+          initialPosition = null;
+          if (holding) { fade(0, 0); p.pauseVideo(); } else { p.playVideo(); fade(1, ms || 80); }
+        } else {
+          // Arm the silent gate BEFORE opening: whatever sounds during navigation cannot be heard.
+          gate = { token: mediaToken, at: Date.now(), ms };
+          fade(0, 0);
+          if (p.getPlayerState() === 1 || p.getPlayerState() === 3) p.pauseVideo();
+          open(ask.id);
+        }
       };
       // Across a skip the last song fades out first, as this player sounds one at a time, and the new one fades in.
       if (ms && wanted && !holding && !finished && p.getPlayerState() === 1) {
         queued = go;
         fade(0, ms, () => { if (queued === go) { queued = null; go(); watch(); } });
       } else {
-        fade(ms ? 0 : 1, 0);
         go();
       }
     } else if (ask.do === 'play') {
       // Playing a finished song again starts it over.
       if (finished && p.getVideoData()?.video_id === wanted) { finished = false; p.seekTo(0, true); }
+      gate = null;
       holding = false;
       monitor(true);
       p.playVideo();
       fade(1, ask.fade);
     } else if (ask.do === 'pause') {
       // Reported as paused at once; the player itself pauses when the fade is over.
+      gate = null;
       holding = true;
       fadeIn = 0;
       fade(0, ask.fade, () => {
@@ -245,6 +293,7 @@
       fadingOutUntil = Date.now() + (Number(ask.fade) || 0);
       // Another engine has the next song; this one fades out under it, or stops at once.
       wanted = null;
+      gate = null;
       fadeIn = 0;
       monitor(false);
       fade(0, ask.fade, () => { if (!wanted) player()?.pauseVideo(); });
@@ -252,8 +301,13 @@
     watch();
   });
 
+  function onMediaResource() {
+    mediaToken++;
+  }
   // The moment anything starts or stops, not a fifth of a second later.
   document.addEventListener('playing', watch, true);
   document.addEventListener('pause', watch, true);
   document.addEventListener('ended', watch, true);
+  document.addEventListener('loadstart', onMediaResource, true);
+  document.addEventListener('loadedmetadata', onMediaResource, true);
 })();

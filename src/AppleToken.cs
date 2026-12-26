@@ -18,16 +18,27 @@ sealed class AppleToken
     string? _cached;
     string? _cachedFor;
     DateTimeOffset _cachedUntil;
+    string? _rawStored, _rawPlain, _keyStored, _keyPlain;
 
     public AppleToken(Settings settings) => _settings = settings;
+
+    string? Plain(string? stored, ref string? cachedStored, ref string? cachedPlain)
+    {
+        if (stored != cachedStored || (cachedStored == null && cachedPlain != null))
+        {
+            cachedStored = stored;
+            cachedPlain = Settings.Unprotect(stored);
+        }
+        return cachedPlain;
+    }
 
     /// <summary>Source is "pasted", "key" or "web". `fresh` skips the saved web player token.</summary>
     public async Task<(string? Token, string? Error, string? Source)> Get(bool fresh = false)
     {
-        var raw = Settings.Unprotect(_settings.AppleRawTokenProtected);
+        var raw = Plain(_settings.AppleRawTokenProtected, ref _rawStored, ref _rawPlain);
         if (!string.IsNullOrWhiteSpace(raw)) return (raw.Trim(), null, "pasted");
 
-        var key = Settings.Unprotect(_settings.ApplePrivateKeyProtected);
+        var key = Plain(_settings.ApplePrivateKeyProtected, ref _keyStored, ref _keyPlain);
         var team = _settings.AppleTeamId?.Trim();
         var keyId = _settings.AppleKeyId?.Trim();
         if (!string.IsNullOrEmpty(key) && !string.IsNullOrEmpty(team) && !string.IsNullOrEmpty(keyId))
@@ -48,7 +59,7 @@ sealed class AppleToken
     {
         lock (_gate)
         {
-            var fingerprint = $"{team}|{keyId}|{key.Length}";
+            var fingerprint = $"{team}|{keyId}|{key}";
             if (_cached != null && _cachedFor == fingerprint && DateTimeOffset.UtcNow < _cachedUntil)
                 return (_cached, null);
 

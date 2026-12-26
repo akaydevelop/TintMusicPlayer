@@ -87,7 +87,8 @@ sealed class MainForm : Form, IHost
         try
         {
             _server.Start();
-            _library.Start();
+            // Kick cached library load on a worker thread right away so it overlaps WebView2 startup.
+            var libraryReady = _library.StartAsync();
 
             // Songs follow one another without a click in between, so playback can't wait for a user gesture.
             // The media keys are answered by this window (SystemMedia), which knows the whole queue. The
@@ -135,6 +136,10 @@ sealed class MainForm : Form, IHost
             };
             core.NewWindowRequested += OnNewWindowRequested;
             _bridge = new PageBridge(core, environment, _server, _library);
+            // Navigate once the cached library is ready (usually already done during WebView2 boot), so
+            // the page loads the library once instead of an empty one followed by a full refresh. The UI
+            // message loop stays free while waiting.
+            await libraryReady;
             core.Navigate(PageBridge.Base);
         }
         catch (Exception ex)

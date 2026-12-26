@@ -364,6 +364,19 @@ export function refreshLibrary() {
   playlistsShelf.refresh();
 }
 
+/** Shelves for the Listen now page, from the Spotify library the current sign-in can read. */
+export function home() {
+  if (!isSignedIn()) return [];
+  const playlists = libraryPlaylists().items.slice(0, 12);
+  const albums = libraryAlbums().items.slice(0, 12);
+  const songs = librarySongs().items.filter((t) => t.playable !== false).slice(0, 12);
+  const shelves = [];
+  if (playlists.length) shelves.push({ title: 'Your playlists', items: playlists });
+  if (albums.length) shelves.push({ title: 'Saved albums', items: albums });
+  if (songs.length) shelves.push({ title: 'From your Liked songs', items: songs });
+  return shelves;
+}
+
 // ---- syncing likes and playlists with Spotify ---------------------------------------------------
 
 /** User-owned or collaborative Spotify playlists. */

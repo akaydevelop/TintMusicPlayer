@@ -303,7 +303,7 @@ const matchPicks = new Map();
 let matchJob = null;
 
 const normPick = text => (text || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
-const pickKey = song => normPick(song?.title) + '/' + normPick(song?.artist);
+export const pickKey = song => normPick(song?.title) + '/' + normPick(song?.artist);
 
 function contributors() {
   return everyone().map(p => ({ ...p, key: p.host ? (p.me ? room?.me : hostId) : p.id }))
@@ -322,6 +322,15 @@ export function matchStatus() {
     shared: matchPicks.has(room?.me),
     busy: !!matchJob,
   };
+}
+
+/** Every song key currently offered in the Jam Match, across all contributors. */
+export function matchPickKeys() {
+  const keys = new Set();
+  for (const p of contributors()) {
+    for (const song of matchPicks.get(p.key) || []) keys.add(pickKey(song));
+  }
+  return keys;
 }
 
 function dedupePicks(existing, incoming, limit = MATCH_MAX_PER_PERSON) {
@@ -472,10 +481,13 @@ export async function fillMissingArt(tracks) {
   return artById;
 }
 
-export async function makeMatch() {
+export async function makeMatch({ pickKeys = null } = {}) {
   const people = contributors();
   if (matchJob || !room || !matchPicks.has(room.me) || people.length < 2) return;
-  const songs = mixPicks(people.map(p => matchPicks.get(p.key)));
+  const songs = mixPicks(people.map((p) => {
+    const picks = matchPicks.get(p.key) || [];
+    return pickKeys ? picks.filter((s) => pickKeys.has(pickKey(s))) : picks;
+  }));
   const job = matchJob = {};
   changed();
   try {

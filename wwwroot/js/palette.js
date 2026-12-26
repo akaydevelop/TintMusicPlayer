@@ -192,25 +192,33 @@ function loadImage(url) {
 }
 
 /** The palette of an artwork, or null when there is none. Results are remembered per image. */
-export async function paletteOf(art) {
+export function paletteOf(art) {
   const url = artSrc(art, 48);
-  if (!url) return null;
-  if (cache.has(url)) return cache.get(url);
-
-  let palette = null;
-  try {
-    const img = await loadImage(url);
-    ctx.clearRect(0, 0, SAMPLE, SAMPLE);
-    ctx.drawImage(img, 0, 0, SAMPLE, SAMPLE);
-    palette = extract(ctx.getImageData(0, 0, SAMPLE, SAMPLE).data);
-  } catch {
-    // Apple includes a cover's main colours with its metadata, which covers the case where the
-    // image itself can't be read.
-    const dom = art.bg && hexToLch(art.bg), acc = art.fg && hexToLch(art.fg);
-    if (dom) palette = { dom, acc: acc || dom };
+  if (!url) return Promise.resolve(null);
+  if (cache.has(url)) {
+    const entry = cache.get(url);
+    cache.delete(url);
+    cache.set(url, entry);
+    return entry;
   }
-  cache.set(url, palette);
-  return palette;
+  const lookup = (async () => {
+    let palette = null;
+    try {
+      const img = await loadImage(url);
+      ctx.clearRect(0, 0, SAMPLE, SAMPLE);
+      ctx.drawImage(img, 0, 0, SAMPLE, SAMPLE);
+      palette = extract(ctx.getImageData(0, 0, SAMPLE, SAMPLE).data);
+    } catch {
+      // Apple includes a cover's main colours with its metadata, which covers the case where the
+      // image itself can't be read.
+      const dom = art.bg && hexToLch(art.bg), acc = art.fg && hexToLch(art.fg);
+      if (dom) palette = { dom, acc: acc || dom };
+    }
+    return palette;
+  })();
+  cache.set(url, lookup);
+  if (cache.size > 256) cache.delete(cache.keys().next().value);
+  return lookup;
 }
 
 // ---- building the theme -------------------------------------------------------------------------
