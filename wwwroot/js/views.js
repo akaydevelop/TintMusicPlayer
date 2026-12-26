@@ -180,9 +180,9 @@ const DEST_LABEL = { tint: 'Tint', apple: 'Apple Music', youtube: 'YouTube Music
 async function runLike(track) {
   try {
     const res = await likes.toggleLike(track);
-    toast(res.liked ? `Liked "${track.title}" on ${res.syncedTo.join(', ')}` : `Removed "${track.title}" from Liked (${res.syncedTo.join(', ')})`);
+    toast(res.liked ? `Liked "${track.title}" on ${res.syncedTo.join(', ')}` : `Removed "${track.title}" from Liked (${res.syncedTo.join(', ')})`, { icon: res.liked ? 'heartFilled' : 'heart' });
   } catch (e) {
-    toast(e?.message || "Couldn't sync like.", { ms: 5000 });
+    toast(e?.message || "Couldn't sync like.", { ms: 5000, icon: 'alert' });
   }
 }
 
@@ -272,12 +272,12 @@ export function playlistPanel(x, y, tracks = null, { anchor = null } = {}) {
       const allIn = listTracks.every((t) => collection.hasTrack(pl.href, t));
       if (allIn && listTracks.length === 1) {
         collection.removeTrack(pl.href, listTracks[0].id);
-        toast(`Removed from "${pl.title}"`);
+        toast(`Removed from "${pl.title}"`, { icon: 'trash' });
       } else if (allIn) {
-        toast(`Already in "${pl.title}"`);
+        toast(`Already in "${pl.title}"`, { icon: 'info' });
       } else {
         const n = collection.addTracks(pl.href, listTracks);
-        toast(n === 1 ? `Added to "${pl.title}"` : `Added ${plural(n, 'song')} to "${pl.title}"`);
+        toast(n === 1 ? `Added to "${pl.title}"` : `Added ${plural(n, 'song')} to "${pl.title}"`, { icon: 'listPlus' });
       }
       draw(true);
       return;
@@ -285,7 +285,7 @@ export function playlistPanel(x, y, tracks = null, { anchor = null } = {}) {
 
     busy = true;
     const svcName = DEST_LABEL[pl.source];
-    toast(`Syncing to "${pl.title}" on ${svcName}…`, { ms: 2000 });
+    toast(`Syncing to "${pl.title}" on ${svcName}…`, { ms: 2000, icon: 'refresh' });
     try {
       let added = 0;
       if (pl.source === 'youtube') added = await youtube.addToPlaylist(pl.id, listTracks);
@@ -294,9 +294,9 @@ export function playlistPanel(x, y, tracks = null, { anchor = null } = {}) {
       addedThisOpen.add(pl.href);
       // If saved locally in Tint too, add locally so saved copies stay fresh.
       if (collection.find(pl.href)) collection.save({ ...collection.find(pl.href), tracks: [...(collection.find(pl.href).tracks || []), ...listTracks] });
-      toast(added === 1 ? `Added to "${pl.title}" on ${svcName}` : `Added ${plural(added, 'song')} to "${pl.title}" on ${svcName}`);
+      toast(added === 1 ? `Added to "${pl.title}" on ${svcName}` : `Added ${plural(added, 'song')} to "${pl.title}" on ${svcName}`, { icon: 'listPlus' });
     } catch (e) {
-      toast(e?.message || `Couldn't add to "${pl.title}" on ${svcName}.`, { ms: 6000 });
+      toast(e?.message || `Couldn't add to "${pl.title}" on ${svcName}.`, { ms: 6000, icon: 'alert' });
     } finally {
       busy = false;
       draw(true);
@@ -310,13 +310,13 @@ export function playlistPanel(x, y, tracks = null, { anchor = null } = {}) {
       const made = collection.createPlaylist(clean, listTracks);
       if (!made) return;
       if (adding) {
-        toast(listTracks.length === 1 ? `Created "${made.title}" in Tint and added song` : `Created "${made.title}" with ${plural(listTracks.length, 'song')}`);
+        toast(listTracks.length === 1 ? `Created "${made.title}" in Tint and added song` : `Created "${made.title}" with ${plural(listTracks.length, 'song')}`, { icon: 'check' });
         find.value = '';
         draw();
         find.focus();
       } else {
         closeMenu();
-        toast(`Created playlist "${made.title}"`);
+        toast(`Created playlist "${made.title}"`, { icon: 'check' });
         location.hash = made.href;
       }
       return;
@@ -325,7 +325,7 @@ export function playlistPanel(x, y, tracks = null, { anchor = null } = {}) {
     busy = true;
     if (createBtn) createBtn.disabled = true;
     const svcName = DEST_LABEL[createDest];
-    toast(`Creating "${clean}" on ${svcName}…`, { ms: 2500 });
+    toast(`Creating "${clean}" on ${svcName}…`, { ms: 2500, icon: 'refresh' });
     try {
       let made = null;
       if (createDest === 'youtube') made = await youtube.createPlaylist(clean, listTracks);
@@ -333,14 +333,14 @@ export function playlistPanel(x, y, tracks = null, { anchor = null } = {}) {
       else if (createDest === 'spotify') made = await spotify.createPlaylist(clean, listTracks);
       if (made) {
         addedThisOpen.add(made.href);
-        toast(adding ? `Created "${made.title}" on ${svcName} and added songs` : `Created "${made.title}" on ${svcName}`);
+        toast(adding ? `Created "${made.title}" on ${svcName} and added songs` : `Created "${made.title}" on ${svcName}`, { icon: 'check' });
         if (!adding) { closeMenu(); location.hash = made.href; return; }
       }
       find.value = '';
       draw();
       find.focus();
     } catch (e) {
-      toast(e?.message || `Couldn't create playlist on ${svcName}.`, { ms: 6000 });
+      toast(e?.message || `Couldn't create playlist on ${svcName}.`, { ms: 6000, icon: 'alert' });
     } finally {
       busy = false;
       if (createBtn) createBtn.disabled = !find.value.trim();
@@ -445,7 +445,7 @@ function renamePlaylistPanel(x, y, item) {
     if (!clean) return;
     if (clean !== item.title) {
       collection.renamePlaylist(item.href, clean);
-      toast(`Renamed playlist to "${clean}"`);
+      toast(`Renamed playlist to "${clean}"`, { icon: 'pen' });
     }
     closeMenu();
   }
@@ -480,22 +480,22 @@ function trackMenu(x, y, track, { playlistHref = null, playlistSource = null, pl
       run: async () => {
         if (inEditableTint) {
           collection.removeTrack(playlistHref, track.id);
-          toast(`Removed "${track.title}" from playlist`);
+          toast(`Removed "${track.title}" from playlist`, { icon: 'trash' });
           return;
         }
         try {
           if (playlistSource === 'youtube') await youtube.removeFromPlaylist(playlistId, track);
           else if (playlistSource === 'spotify') await spotify.removeFromPlaylist(playlistId, track);
-          toast(`Removed "${track.title}" from ${SOURCE_LABEL[playlistSource]} playlist`);
+          toast(`Removed "${track.title}" from ${SOURCE_LABEL[playlistSource]} playlist`, { icon: 'trash' });
           onRemoved?.(track);
         } catch (e) {
-          toast(e?.message || "Couldn't remove from playlist.", { ms: 5000 });
+          toast(e?.message || "Couldn't remove from playlist.", { ms: 5000, icon: 'alert' });
         }
       },
     },
     { sep: true },
-    { icon: 'listStart', label: 'Play next', run: () => { player.playNext([track]); toast(`"${track.title}" plays next`); } },
-    { icon: 'listEnd', label: 'Add to queue', run: () => { player.addToQueue([track]); toast(`Added "${track.title}" to the queue`); } },
+    { icon: 'listStart', label: 'Play next', run: () => { player.playNext([track]); toast(`"${track.title}" plays next`, { icon: 'play' }); } },
+    { icon: 'listEnd', label: 'Add to queue', run: () => { player.addToQueue([track]); toast(`Added "${track.title}" to the queue`, { icon: 'listPlus' }); } },
     { sep: true },
     track.artist && { icon: 'user', label: 'Go to artist', run: () => { location.hash = artistHref(track); } },
     track.albumHref && { icon: 'disc', label: 'Go to album', run: () => { location.hash = track.albumHref; } },
@@ -520,7 +520,7 @@ function trackRow(tracks, i, { numbered = false, showAlbum = true, albumArtist =
   const isCurrent = player.current()?.id === track.id;
   const liked = likes.isLiked(track);
   const play = () => {
-    if (track.playable === false) return toast(track.reason || "This song can't be played.");
+    if (track.playable === false) return toast(track.reason || "This song can't be played.", { icon: 'alert' });
     player.playList(tracks, i);
     pagecache.used(location.hash);
   };
@@ -617,10 +617,10 @@ function card(item) {
     e.stopPropagation();
     try {
       const tracks = await tracksOf(item);
-      if (!tracks.length) return toast('Nothing in there to play.');
+      if (!tracks.length) return toast('Nothing in there to play.', { icon: 'info' });
       player.playList(tracks, 0, { shuffle: false });
     } catch (err) {
-      toast(err?.message || "That couldn't be played.");
+      toast(err?.message || "That couldn't be played.", { icon: 'alert' });
     }
   };
   const isPlaylist = item.href.includes('#/playlist/');
@@ -634,7 +634,7 @@ function card(item) {
     const now = collection.find(item.href) || await saveInTint(item, true);
     if (!now) return;
     collection.setPinned(item.href, !now.pinned);
-    toast(now.pinned ? `Pinned "${item.title}" to the top` : `Unpinned "${item.title}"`);
+    toast(now.pinned ? `Pinned "${item.title}" to the top` : `Unpinned "${item.title}"`, { icon: 'pin' });
   };
   const openTags = (e) => {
     e.preventDefault();
@@ -671,10 +671,10 @@ function card(item) {
 async function runCardTracks(item, action) {
   try {
     const tracks = await tracksOf(item);
-    if (!tracks.length) return toast('Nothing in there to play.');
+    if (!tracks.length) return toast('Nothing in there to play.', { icon: 'info' });
     action(tracks);
   } catch (err) {
-    toast(err?.message || "That couldn't be loaded.");
+    toast(err?.message || "That couldn't be loaded.", { icon: 'alert' });
   }
 }
 
@@ -684,8 +684,8 @@ function albumCardMenu(x, y, item) {
     { icon: 'shuffle', label: 'Shuffle', run: () => runCardTracks(item, (tracks) => player.playList(tracks, 0, { shuffle: true })) },
     { sep: true },
     { icon: 'listPlus', label: 'Add to playlist…', run: () => runCardTracks(item, (tracks) => playlistPanel(x, y, tracks)) },
-    { icon: 'listStart', label: 'Play next', run: () => runCardTracks(item, (tracks) => { player.playNext(tracks); toast(`"${item.title}" plays next`); }) },
-    { icon: 'listEnd', label: 'Add to queue', run: () => runCardTracks(item, (tracks) => { player.addToQueue(tracks); toast(`Added "${item.title}" to the queue`); }) },
+    { icon: 'listStart', label: 'Play next', run: () => runCardTracks(item, (tracks) => { player.playNext(tracks); toast(`"${item.title}" plays next`, { icon: 'play' }); }) },
+    { icon: 'listEnd', label: 'Add to queue', run: () => runCardTracks(item, (tracks) => { player.addToQueue(tracks); toast(`Added "${item.title}" to the queue`, { icon: 'listPlus' }); }) },
     { sep: true },
     item.artist && { icon: 'user', label: 'Go to artist', run: () => { location.hash = artistHref(item); } },
     { icon: 'copy', label: 'Copy title', run: () => copyText(item.title, 'Title copied') },
@@ -732,10 +732,10 @@ async function saveInTint(item, quiet = false) {
         else if (item.source === 'apple' && apple.isSignedIn()) { await apple.savePlaylist(item.id); synced = 'Apple Music'; }
       } catch { /* keep Tint save even if platform follow failed */ }
     }
-    if (!quiet) toast(synced ? `Saved "${item.title}" in Tint & ${synced}` : `Saved "${item.title}" in Tint`);
+    if (!quiet) toast(synced ? `Saved "${item.title}" in Tint & ${synced}` : `Saved "${item.title}" in Tint`, { icon: 'check' });
     return collection.find(item.href);
   } catch (e) {
-    toast(e?.message || "That playlist couldn't be saved.");
+    toast(e?.message || "That playlist couldn't be saved.", { icon: 'alert' });
     return null;
   }
 }
@@ -748,10 +748,10 @@ async function removeFromPlatform(item) {
     else if (item.source === 'youtube') await youtube.removePlaylist(item.id);
     else if (item.source === 'apple') await apple.removePlaylist(item.id);
     if (collection.find(item.href)) collection.remove(item.href);
-    toast(`Removed "${item.title}" from ${svcName}`);
+    toast(`Removed "${item.title}" from ${svcName}`, { icon: 'trash' });
     if (location.hash === item.href) location.hash = '#/playlists';
   } catch (e) {
-    toast(e?.message || `Couldn't remove "${item.title}" from ${svcName}.`, { ms: 6000 });
+    toast(e?.message || `Couldn't remove "${item.title}" from ${svcName}.`, { ms: 6000, icon: 'alert' });
   }
 }
 
@@ -770,7 +770,7 @@ function savedMenuItems(x, y, saved) {
       danger: true,
       run: () => {
         collection.remove(saved.href);
-        toast(isLiked ? 'Cleared Liked songs' : isCustom ? `Deleted "${saved.title}"` : `Removed "${saved.title}" from Tint`);
+        toast(isLiked ? 'Cleared Liked songs' : isCustom ? `Deleted "${saved.title}"` : `Removed "${saved.title}" from Tint`, { icon: 'trash' });
       },
     },
     onPlatform && {
@@ -790,8 +790,8 @@ function playlistMenu(x, y, item) {
       { icon: 'play', label: 'Play', run: () => runCardTracks(item, (tracks) => player.playList(tracks, 0, { shuffle: false })) },
       { icon: 'shuffle', label: 'Shuffle', run: () => runCardTracks(item, (tracks) => player.playList(tracks, 0, { shuffle: true })) },
       { sep: true },
-      { icon: 'listStart', label: 'Play next', run: () => runCardTracks(item, (tracks) => { player.playNext(tracks); toast('"Liked songs" plays next'); }) },
-      { icon: 'listEnd', label: 'Add to queue', run: () => runCardTracks(item, (tracks) => { player.addToQueue(tracks); toast('Added "Liked songs" to the queue'); }) },
+      { icon: 'listStart', label: 'Play next', run: () => runCardTracks(item, (tracks) => { player.playNext(tracks); toast('"Liked songs" plays next', { icon: 'play' }); }) },
+      { icon: 'listEnd', label: 'Add to queue', run: () => runCardTracks(item, (tracks) => { player.addToQueue(tracks); toast('Added "Liked songs" to the queue', { icon: 'listPlus' }); }) },
       { sep: true },
       convert,
       { icon: 'copy', label: 'Copy title', run: () => copyText(item.title, 'Title copied') },
@@ -904,7 +904,7 @@ function tagPanel(x, y, href = null) {
       const name = rename.value.trim();
       if (!name || name === t.name) { rename.value = t.name; return; }
       const other = named(name);
-      if (other && other.id !== t.id) { toast(`There's already a tag called "${other.name}"`); rename.value = t.name; return; }
+      if (other && other.id !== t.id) { toast(`There's already a tag called "${other.name}"`, { icon: 'info' }); rename.value = t.name; return; }
       collection.editTag(t.id, { name });
     }
     const uses = tagUses(t.id);
@@ -922,7 +922,7 @@ function tagPanel(x, y, href = null) {
         onclick: () => {
           if (!sure && uses) { deleting = t.id; draw(true); return; }
           collection.deleteTag(t.id);
-          toast(`Deleted the tag "${t.name}"`);
+          toast(`Deleted the tag "${t.name}"`, { icon: 'trash' });
           open = deleting = null;
           draw();
           find.focus();
@@ -1005,9 +1005,9 @@ async function giveTag(item, tagId) {
   const saved = collection.find(item.href) || await saveInTint(item, true);
   const t = collection.tag(tagId);
   if (!saved || !t) return;
-  if (saved.tags?.includes(tagId)) { toast(`"${item.title}" already has the tag "${t.name}"`); return; }
+  if (saved.tags?.includes(tagId)) { toast(`"${item.title}" already has the tag "${t.name}"`, { icon: 'info' }); return; }
   collection.toggleTag(item.href, tagId);
-  toast(`Tagged "${item.title}" ${t.name}`);
+  toast(`Tagged "${item.title}" ${t.name}`, { icon: 'tag' });
 }
 
 /** The nearest ancestor that scrolls up and down. */
@@ -1177,7 +1177,7 @@ function drawSaveArea(area) {
         const now = collection.find(playlist.href);
         if (!now) collection.save(playlist);
         collection.setPinned(playlist.href, !now?.pinned);
-        toast(now?.pinned ? `Unpinned "${playlist.title}"` : `Pinned "${playlist.title}" to the top`);
+        toast(now?.pinned ? `Unpinned "${playlist.title}"` : `Pinned "${playlist.title}" to the top`, { icon: 'pin' });
       },
     }));
 }
@@ -1344,7 +1344,7 @@ function shelf(title, items) {
 /** A song card: plays it with the rest of its shelf, like a row in a list. */
 function songCard(track, tracks, index) {
   const play = () => {
-    if (track.playable === false) return toast(track.reason || "This song can't be played.");
+    if (track.playable === false) return toast(track.reason || "This song can't be played.", { icon: 'alert' });
     const at = tracks.indexOf(track);
     player.playList(tracks, at < 0 ? 0 : at);
   };
@@ -1561,7 +1561,7 @@ function connectPrompt(title) {
   const status = apple.getStatus();
   if (status === 'ready') {
     return emptyState(title, 'Sign in with the Apple Account that has your Apple Music subscription.',
-      button('Sign in to Apple Music', () => apple.signIn().catch((e) => toast(e?.message || 'Sign-in was cancelled.')), 'primary'));
+      button('Sign in to Apple Music', () => apple.signIn().catch((e) => toast(e?.message || 'Sign-in was cancelled.', { icon: 'alert' })), 'primary'));
   }
   if (status === 'loading') return loading("Getting Apple's player ready…");
   return emptyState(title, apple.getProblem() || 'Apple Music needs a one-time setup before it can play here.',
@@ -1590,7 +1590,7 @@ function importPlaylistLink(event) {
     if (collection.find(href)?.tracks?.length) {
       closeMenu();
       location.hash = href;
-      toast('Already saved. Use Refresh to update this playlist.');
+      toast('Already saved. Use Refresh to update this playlist.', { icon: 'info' });
       return;
     }
     submit.disabled = input.disabled = true;
@@ -1603,7 +1603,7 @@ function importPlaylistLink(event) {
       closeMenu();
       location.hash = href;
       const count = list.tracks.length;
-      toast(list.total > count ? `Saved ${count} of ${list.total} songs available to Tint.` : `Saved ${plural(count, 'song')} in Tint.`);
+      toast(list.total > count ? `Saved ${count} of ${list.total} songs available to Tint.` : `Saved ${plural(count, 'song')} in Tint.`, { icon: 'check' });
     } catch (error) {
       hint.textContent = error.message || 'Could not read this playlist.';
     } finally {
@@ -1812,8 +1812,8 @@ function listenPrompt(id) {
         : 'Sign in with the Google account that has your YouTube Premium subscription.',
       button('Sign in to Google', async () => {
         try {
-          if (!await youtube.signIn()) toast("Tint didn't get a sign-in. Try again from YouTube Music settings.", { ms: 8000 });
-        } catch (e) { toast(e?.message || 'Sign-in was cancelled.'); }
+          if (!await youtube.signIn()) toast("Tint didn't get a sign-in. Try again from YouTube Music settings.", { ms: 8000, icon: 'alert' });
+        } catch (e) { toast(e?.message || 'Sign-in was cancelled.', { icon: 'alert' }); }
       }, 'primary'));
   }
   if (id === 'spotify') {
@@ -1827,7 +1827,7 @@ function listenPrompt(id) {
     }
     return emptyState('Picks for you come from Spotify', 'Sign in to Spotify to see your library picks here.',
       button('Sign in to Spotify', async () => {
-        try { await spotify.signIn(); } catch (e) { toast(e?.message || 'Spotify sign-in was cancelled.'); }
+        try { await spotify.signIn(); } catch (e) { toast(e?.message || 'Spotify sign-in was cancelled.', { icon: 'alert' }); }
       }, 'primary'));
   }
   if (local.scanning) return loading('Looking through your music folders…');
@@ -1969,8 +1969,8 @@ function detailHead({ art, artEl, kind, title, byline, bylineHref, facts, descri
             const items = [
               canConvert && { icon: 'copy', label: 'Convert playlist…', run: () => convertPlaylist(title, tracks, saveAs?.source) },
               playable.length && { icon: 'listPlus', label: 'Add all to playlist…', run: () => playlistPanel(r.left, r.bottom + 4, playable) },
-              playable.length && { icon: 'listStart', label: 'Play next', run: () => { player.playNext(tracks); toast(`"${title}" plays next`); } },
-              playable.length && { icon: 'listEnd', label: 'Add to queue', run: () => { player.addToQueue(tracks); toast(`Added "${title}" to the queue`); } },
+              playable.length && { icon: 'listStart', label: 'Play next', run: () => { player.playNext(tracks); toast(`"${title}" plays next`, { icon: 'play' }); } },
+              playable.length && { icon: 'listEnd', label: 'Add to queue', run: () => { player.addToQueue(tracks); toast(`Added "${title}" to the queue`, { icon: 'listPlus' }); } },
               playable.length && { sep: true },
               { icon: 'copy', label: 'Copy title', run: () => copyText(title, 'Title copied') },
               ...(extraMenu ? [{ sep: true }, ...extraMenu(r)] : []),
@@ -2393,7 +2393,7 @@ function tintPlaylistView({ scroller, params }) {
               const mix = await makeMatch({ pickKeys: fresh });
               const added = mix?.tracks?.length ? collection.addTracks(href, mix.tracks, { skipRemoved: true }) : 0;
               if (added) {
-                toast(`Added ${plural(added, 'song')} from the Jam Match.`);
+                toast(`Added ${plural(added, 'song')} from the Jam Match.`, { icon: 'listPlus' });
                 return;
               }
             }
@@ -2401,13 +2401,13 @@ function tintPlaylistView({ scroller, params }) {
           const removed = collection.removedOf(href);
           const extraTracks = await moreLikedTracks(likes.merged().tracks, [...tracks, ...removed], 10);
           if (!extraTracks.length) {
-            toast('No more new liked songs to add.');
+            toast('No more new liked songs to add.', { icon: 'info' });
             return;
           }
           const added = collection.addTracks(href, extraTracks, { skipRemoved: true });
-          toast(added ? `Added ${plural(added, 'liked song')} to the Match.` : 'Those songs are already in this playlist.');
+          toast(added ? `Added ${plural(added, 'liked song')} to the Match.` : 'Those songs are already in this playlist.', { icon: added ? 'listPlus' : 'info' });
         } catch (e) {
-          toast(e?.message || "Couldn't add more songs.");
+          toast(e?.message || "Couldn't add more songs.", { icon: 'alert' });
         } finally {
           addingMore = false;
           addMoreBtn.disabled = false;
@@ -2423,7 +2423,7 @@ function tintPlaylistView({ scroller, params }) {
           danger: true,
           run: () => {
             collection.remove(href);
-            toast(`Deleted "${playlist.title}"`);
+            toast(`Deleted "${playlist.title}"`, { icon: 'trash' });
             location.hash = '#/playlists';
           },
         },
@@ -2908,7 +2908,7 @@ function refreshButton(href) {
       if (saved.source === 'apple' || saved.source === 'youtube' || saved.source === 'spotify') await refreshFromService(saved);
       else await refreshFromSpotify(saved, label);
     } catch (e) {
-      toast(e?.message || "The playlist couldn't be checked.");
+      toast(e?.message || "The playlist couldn't be checked.", { icon: 'alert' });
     } finally {
       btn.disabled = false;
       label('Refresh');
@@ -2935,7 +2935,7 @@ async function refreshFromService(saved) {
   if (added || removed) reopen(saved.href);
   toast(added || removed
     ? [added && `Added ${plural(added, 'new song')}`, removed && `${added ? 'removed' : 'Removed'} ${plural(removed, 'song')} no longer in it`].filter(Boolean).join(', ') + '.'
-    : 'Already up to date.', { ms: 5000 });
+    : 'Already up to date.', { ms: 5000, icon: added ? 'listPlus' : removed ? 'trash' : 'check' });
 }
 
 async function refreshFromSpotify(saved, label) {
@@ -2970,7 +2970,7 @@ async function refreshFromSpotify(saved, label) {
   const stillMissing = look.length - nowFound.size;
   toast(added.length
     ? `Added ${plural(added.length, 'new song')} to "${saved.title}"${stillMissing ? `. ${plural(stillMissing, 'song')} still not found.` : ''}`
-    : stillMissing ? `No new songs found. ${plural(stillMissing, 'song')} still not found.` : 'Already up to date.', { ms: 5000 });
+    : stillMissing ? `No new songs found. ${plural(stillMissing, 'song')} still not found.` : 'Already up to date.', { ms: 5000, icon: added.length ? 'listPlus' : stillMissing ? 'alert' : 'check' });
 }
 
 /** Where a Spotify list lives once it is saved in Tint. The same link always lands on the same playlist. */
@@ -2989,7 +2989,7 @@ function saveConverted(state, songs, href) {
       songs: found.songs.map((song, i) => ({ spotifyId: song.spotifyId || null, title: song.title, artist: song.artist, found: !!state.matched[i] })),
     },
   });
-  toast(`Saved "${found.title.trim()}" in Tint`);
+  toast(`Saved "${found.title.trim()}" in Tint`, { icon: 'check' });
 }
 
 // ---- Welcome ------------------------------------------------------------------------------------
@@ -3002,10 +3002,10 @@ function pickBackup(done) {
     if (!file) return;
     try {
       const { added, songs } = await backup.importFrom(file);
-      toast(`Backup imported: ${plural(added, 'new playlist')}${songs ? `, ${plural(songs, 'song')} played lately` : ''}.`, { ms: 5000 });
+      toast(`Backup imported: ${plural(added, 'new playlist')}${songs ? `, ${plural(songs, 'song')} played lately` : ''}.`, { ms: 5000, icon: 'check' });
       done?.();
     } catch (e) {
-      toast(e?.message || "That backup couldn't be read.", { ms: 6000 });
+      toast(e?.message || "That backup couldn't be read.", { ms: 6000, icon: 'alert' });
     }
   });
   input.click();
@@ -3035,19 +3035,19 @@ function welcomeView() {
     } catch {
       busy = false;
       ready();
-      toast("That couldn't be saved. Try again.");
+      toast("That couldn't be saved. Try again.", { icon: 'alert' });
       return;
     }
     // A service still to be set up is taken to its place in Settings.
     if (choice === 'apple' && !apple.isSignedIn()) {
       location.replace('#/settings/apple');
-      toast('Set up Apple Music here, then sign in.', { ms: 5000 });
+      toast('Set up Apple Music here, then sign in.', { ms: 5000, icon: 'info' });
     } else if (choice === 'youtube' && !youtube.isSignedIn()) {
       location.replace('#/settings/youtube');
-      toast('Sign in to Google here to play from YouTube Music.', { ms: 5000 });
+      toast('Sign in to Google here to play from YouTube Music.', { ms: 5000, icon: 'info' });
     } else if (choice === 'spotify' && !spotify.isSignedIn()) {
       location.replace('#/settings/spotify');
-      toast('Connect your Spotify Premium account here.', { ms: 5000 });
+      toast('Connect your Spotify Premium account here.', { ms: 5000, icon: 'info' });
     } else {
       location.replace('#/home');
     }
@@ -3186,7 +3186,7 @@ function lyricsView({ scroller }) {
     }, () => {
       if (!current()) return;
       translation = null;
-      toast("The translation service didn't answer. Try again in a moment.", { ms: 6000 });
+      toast("The translation service didn't answer. Try again in a moment.", { ms: 6000, icon: 'alert' });
       draw();
     });
   }
@@ -3206,7 +3206,7 @@ function lyricsView({ scroller }) {
       mine.romajiPending = romanize(texts).then((romaji) => { mine.romaji = romaji; }, (e) => {
         mine.romajiPending = null;
         localStorage.setItem(ROMAJI_KEY, 'off');
-        toast(e.message, { ms: 6000 });
+        toast(e.message, { ms: 6000, icon: 'alert' });
       }).then(() => { if (alive && result === mine) draw(); });
     }
     return texts;
@@ -3450,7 +3450,7 @@ function settingsView({ scroller, params } = {}) {
 
   async function reconnect() {
     await apple.init();
-    if (apple.getStatus() === 'error') toast(apple.getProblem());
+    if (apple.getStatus() === 'error') toast(apple.getProblem(), { icon: 'alert' });
   }
 
   function generalSection() {
@@ -3494,14 +3494,14 @@ function settingsView({ scroller, params } = {}) {
         'Experimental. Registers tint:// so other apps, shortcuts, or browsers can send Spotify, YouTube Music, or Apple Music links straight into Tint.',
         toggleSwitch(!!prefs.handleLinks, async (e) => {
           await savePrefs({ handleLinks: e.target.checked });
-          toast(e.target.checked ? 'Tint can now open tint:// links from other apps' : 'Removed Tint link handler');
+          toast(e.target.checked ? 'Tint can now open tint:// links from other apps' : 'Removed Tint link handler', { icon: 'link' });
         }, { label: 'Open links from other apps' })),
       prefs.handleLinks && setRow(
         'Also catch spotify: & music: app links',
         'Handle "Open in Spotify" and Apple Music app links directly in Tint. Turning this off restores your previous app handler.',
         toggleSwitch(!!prefs.handleAppLinks, async (e) => {
           await savePrefs({ handleAppLinks: e.target.checked });
-          toast(e.target.checked ? 'Tint now catches spotify: and music: links' : 'Restored previous spotify: and music: handlers');
+          toast(e.target.checked ? 'Tint now catches spotify: and music: links' : 'Restored previous spotify: and music: handlers', { icon: 'link' });
         }, { label: 'Catch spotify and music app links' })),
       prefs.handleLinks && (() => {
         const testInput = h('input', {
@@ -3515,7 +3515,7 @@ function settingsView({ scroller, params } = {}) {
           const url = testInput.value.trim();
           if (!url) return;
           const res = await post('/api/test-link', { url }).catch(() => ({ ok: false }));
-          if (!res?.ok) toast('Only Spotify, Apple Music, and YouTube Music links are accepted.', { ms: 4000 });
+          if (!res?.ok) toast('Only Spotify, Apple Music, and YouTube Music links are accepted.', { ms: 4000, icon: 'alert' });
         };
         testInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); runTest(); } });
         return h('div', { class: 'set-row is-stack' },
@@ -3586,7 +3586,7 @@ function settingsView({ scroller, params } = {}) {
         apple.isAuthorized()
           ? setRow('Account', 'Turned off. Signed in and ready when you switch it back on.' + via,
             h('div', { class: 'set-inline-actions' },
-              button('Sign out', () => apple.signOut().catch((e) => toast(e?.message || String(e)))),
+              button('Sign out', () => apple.signOut().catch((e) => toast(e?.message || String(e), { icon: 'alert' }))),
               button('Remove setup', removeSetup)))
           : setRow('Sign in', 'Apple Music is turned off. Your setup is saved so you can switch it back on anytime.' + via,
             button('Remove setup', removeSetup)));
@@ -3597,7 +3597,7 @@ function settingsView({ scroller, params } = {}) {
         toggleRow,
         setRow('Account', 'Signed in. Your library, playlists and the full catalog are ready to play.' + via,
           h('div', { class: 'set-inline-actions' },
-            button('Sign out', () => apple.signOut().catch((e) => toast(e?.message || String(e)))),
+            button('Sign out', () => apple.signOut().catch((e) => toast(e?.message || String(e), { icon: 'alert' }))),
             button('Remove setup', removeSetup))),
         setRow('Play explicit songs', 'In some countries, Brazil included, Apple leaves explicit songs switched off until you allow them.',
           toggleSwitch(apple.explicitAllowed(), (e) => apple.setExplicitAllowed(e.target.checked), { label: 'Play explicit songs' })),
@@ -3619,7 +3619,7 @@ function settingsView({ scroller, params } = {}) {
         toggleRow,
         setRow('Sign in', 'Setup is done. Sign in with the Apple Account that has your subscription.' + via,
           h('div', { class: 'set-inline-actions' },
-            button('Sign in to Apple Music', () => apple.signIn().catch((e) => toast(e?.message || 'Sign-in was cancelled.')), 'primary'),
+            button('Sign in to Apple Music', () => apple.signIn().catch((e) => toast(e?.message || 'Sign-in was cancelled.', { icon: 'alert' })), 'primary'),
             button('Remove setup', removeSetup))));
     }
 
@@ -3676,7 +3676,7 @@ function settingsView({ scroller, params } = {}) {
               button(prefs.apple.hasKey ? 'Replace…' : 'Choose .p8 file…', async () => {
                 await savePrefs({ appleTeamId: team.value, appleKeyId: key.value });
                 const res = await post('/api/pick-key');
-                if (res.error) toast(res.error, { ms: 6000 });
+                if (res.error) toast(res.error, { ms: 6000, icon: 'alert' });
                 if (res.ok) { await savePrefs({}); draw(); }
               })))),
           h('div', { class: 'fields' },
@@ -3692,7 +3692,7 @@ function settingsView({ scroller, params } = {}) {
                   if (token.value.trim()) changes.appleToken = token.value;
                   await savePrefs(changes);
                   const ready = prefs.apple.hasToken || (prefs.apple.hasKey && prefs.apple.teamId && prefs.apple.keyId);
-                  if (!ready) { toast('Add the Team ID, the Key ID and the .p8 key first.'); return; }
+                  if (!ready) { toast('Add the Team ID, the Key ID and the .p8 key first.', { icon: 'info' }); return; }
                   await reconnect();
                 } finally {
                   busy = false;
@@ -3717,7 +3717,7 @@ function settingsView({ scroller, params } = {}) {
     try {
       await step();
     } catch (e) {
-      toast(e?.message || String(e), { ms: 7000 });
+      toast(e?.message || String(e), { ms: 7000, icon: 'alert' });
     } finally {
       working = null;
       draw();
@@ -3764,7 +3764,7 @@ function settingsView({ scroller, params } = {}) {
               h('button', {
                 class: 'btn primary', disabled: !!working,
                 onclick: () => youtubeStep('signin', async () => {
-                  if (!await youtube.signIn()) toast("Tint didn't get a sign-in. If Google refused to sign you in in that window, Tint needs another way to get it.", { ms: 9000 });
+                  if (!await youtube.signIn()) toast("Tint didn't get a sign-in. If Google refused to sign you in in that window, Tint needs another way to get it.", { ms: 9000, icon: 'alert' });
                 }),
               }, working === 'signin' ? 'Waiting…' : 'Sign in to Google')),
             working === 'signin' && window.tintBrowserHost
@@ -3786,9 +3786,9 @@ function settingsView({ scroller, params } = {}) {
                 draw();
                 try {
                   await youtube.install();
-                  toast(`yt-dlp ${youtube.getStatus()?.version || ''} is ready.`);
+                  toast(`yt-dlp ${youtube.getStatus()?.version || ''} is ready.`, { icon: 'check' });
                 } catch (e) {
-                  toast(e?.message || "yt-dlp couldn't be downloaded.", { ms: 6000 });
+                  toast(e?.message || "yt-dlp couldn't be downloaded.", { ms: 6000, icon: 'alert' });
                 } finally {
                   fetching = false;
                   draw();
@@ -3797,7 +3797,7 @@ function settingsView({ scroller, params } = {}) {
             }, fetching ? 'Downloading…' : status.tool === 'own' ? 'Update yt-dlp' : 'Download latest yt-dlp'),
             h('button', {
               class: 'btn', disabled: !!working || !status.deno,
-              onclick: () => youtubeStep('tokens', async () => { await youtube.installTokens(); toast('The token helper is set up.'); }),
+              onclick: () => youtubeStep('tokens', async () => { await youtube.installTokens(); toast('The token helper is set up.', { icon: 'check' }); }),
             }, working === 'tokens' ? 'Downloading…' : status.tokens ? 'Update token helper' : 'Set up token helper')),
           h('p', { class: 'quiet set-note' }, status.tokens
             ? 'The token helper is set up. It starts when a YouTube song is fetched via yt-dlp and stops ten minutes after the last one.'
@@ -3826,9 +3826,9 @@ function settingsView({ scroller, params } = {}) {
       try {
         await spotify.signIn();
         await savePrefs({});
-        toast('Signed in to Spotify');
+        toast('Signed in to Spotify', { icon: 'check' });
       } catch (e) {
-        toast(e?.message || 'Spotify sign-in was cancelled.', { ms: 6000 });
+        toast(e?.message || 'Spotify sign-in was cancelled.', { ms: 6000, icon: 'alert' });
       } finally {
         spotifyBusy = false;
         draw();
@@ -3874,7 +3874,7 @@ function settingsView({ scroller, params } = {}) {
     const saveAndSignIn = async () => {
       const value = clientIdInput.value.trim();
       if (!/^[a-f0-9]{20,64}$/i.test(value)) {
-        toast('Paste the Client ID from your Spotify Developer Dashboard app.');
+        toast('Paste the Client ID from your Spotify Developer Dashboard app.', { icon: 'info' });
         return;
       }
       await savePrefs({ spotifyClientId: value, spotifyEnabled: true });
@@ -3960,7 +3960,7 @@ function settingsView({ scroller, params } = {}) {
     const saveId = async () => {
       const value = id.value.trim();
       if (value && !/^\d{15,22}$/.test(value)) {
-        toast('An application ID is a long number, like 1234567890123456789.');
+        toast('An application ID is a long number, like 1234567890123456789.', { icon: 'info' });
         return;
       }
       await savePrefs(value ? { discordAppId: value, discordEnabled: true } : { discordAppId: '', discordEnabled: false });
@@ -3996,15 +3996,15 @@ function settingsView({ scroller, params } = {}) {
   async function exportDiagnostics() {
     if (exportingDiagnostics) return;
     const report = diagnostics.report();
-    if (!report) return toast('Play a song before exporting diagnostics.');
+    if (!report) return toast('Play a song before exporting diagnostics.', { icon: 'info' });
     exportingDiagnostics = true;
     try {
       const { path } = await post('/api/export-diagnostics', report);
       if (!path) throw new Error();
       diagnosticPath = path;
-      toast('Diagnostics saved in Downloads');
+      toast('Diagnostics saved in Downloads', { icon: 'download' });
     } catch {
-      toast('Could not save diagnostics to Downloads.');
+      toast('Could not save diagnostics to Downloads.', { icon: 'alert' });
     } finally {
       exportingDiagnostics = false;
       if (!settingsGone) draw();
@@ -4030,9 +4030,9 @@ function settingsView({ scroller, params } = {}) {
               draw();
               try {
                 exported = await backup.exportAll();
-                toast('Backup saved in Downloads');
+                toast('Backup saved in Downloads', { icon: 'download' });
               } catch (e) {
-                toast(e?.message || "The backup couldn't be saved.", { ms: 6000 });
+                toast(e?.message || "The backup couldn't be saved.", { ms: 6000, icon: 'alert' });
               } finally {
                 exporting = false;
                 draw();
@@ -4047,7 +4047,7 @@ function settingsView({ scroller, params } = {}) {
       setRow('Cached pages', summary,
         button('Clear cache', async () => {
           const { gone } = await pagecache.clear();
-          toast(gone ? `Cleared ${plural(gone, 'copy', 'copies')}` : 'There was nothing to clear');
+          toast(gone ? `Cleared ${plural(gone, 'copy', 'copies')}` : 'There was nothing to clear', { icon: gone ? 'trash' : 'info' });
           loadCacheSize();
         })));
   }

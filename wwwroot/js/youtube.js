@@ -38,8 +38,8 @@ export function linkFor(track) {
 /** Copies the song's YouTube Music link, whichever service it plays from. */
 export async function share(track) {
   let link;
-  try { link = await linkFor(track); } catch { return toast("YouTube Music didn't answer, so there's no link yet. Try again in a moment."); }
-  if (!link) return toast("This song wasn't found on YouTube Music, so there's no link to share.");
+  try { link = await linkFor(track); } catch { return toast("YouTube Music didn't answer, so there's no link yet. Try again in a moment.", { icon: 'alert' }); }
+  if (!link) return toast("This song wasn't found on YouTube Music, so there's no link to share.", { icon: 'alert' });
   await shareLink(link);
 }
 

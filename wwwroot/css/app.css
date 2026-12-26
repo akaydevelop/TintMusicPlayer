@@ -2136,19 +2136,80 @@ svg[data-ic] .p-plus, svg[data-ic] .p-one {
 .rename-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 .rename-actions .btn { height: 32px; padding: 0 14px; font-size: 13px; }
 
-#toasts { position: fixed; z-index: 40; left: calc(var(--deck-w) + 28px); bottom: 22px; display: grid; gap: 8px; pointer-events: none; }
-.toast {
-  max-width: 46ch;
-  padding: 10px 14px;
-  border-radius: 8px;
-  background: var(--ink);
-  color: var(--bg);
-  font-size: 13.5px;
-  box-shadow: 0 12px 28px -12px rgb(0 0 0 / 0.6);
-  animation: toast-in 0.4s var(--ease);
-  transition: opacity 0.25s var(--ease), translate 0.25s var(--ease);
+/* Bottom-left of the library, like before; the update card sits above the toast stack. */
+#toasts {
+  position: fixed;
+  z-index: 40;
+  left: calc(var(--deck-w) + 28px);
+  bottom: 22px;
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  pointer-events: none;
 }
-.toast.is-leaving { opacity: 0; translate: 0 6px; }
+#toast-stack {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  justify-items: stretch;
+  width: min(calc(46ch + 34px), calc(100vw - var(--deck-w) - 56px));
+  padding-top: 20px;
+  font-size: 13.5px;
+  transition: height 0.3s var(--ease);
+}
+#toast-stack:empty { display: none; }
+.toast {
+  grid-area: 1 / 1;
+  align-self: stretch;
+  justify-self: stretch;
+  display: flex;
+  align-items: center;
+  overflow: hidden;
+  gap: 10px;
+  width: 100%;
+  padding: 10px 14px 10px 12px;
+  border: 1px solid color-mix(in oklab, var(--on-accent) 11%, transparent);
+  border-radius: 12px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 13.5px;
+  font-weight: 550;
+  line-height: 1.38;
+  box-shadow: 0 18px 36px -18px rgb(0 0 0 / 0.7), 0 3px 10px -4px rgb(0 0 0 / 0.35);
+  animation: toast-in 0.32s var(--ease);
+  transition: opacity 0.25s var(--ease), translate 0.25s var(--ease), transform 0.3s var(--ease), background 0.4s var(--ease);
+  transform-origin: center bottom;
+}
+.toast[data-stack='0'] { z-index: 3; }
+.toast[data-stack='1'] {
+  z-index: 2;
+  transform: translateY(-8px) scale(0.96);
+  background: color-mix(in oklab, var(--accent) 74%, var(--ink));
+}
+.toast[data-stack='2'] {
+  z-index: 1;
+  transform: translateY(-15px) scale(0.92);
+  background: color-mix(in oklab, var(--accent) 44%, var(--ink));
+}
+.toast.is-leaving { z-index: 0; animation: none; opacity: 0; translate: 0 6px; }
+.toast-icon {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  margin-top: -1px;
+  border-radius: 7px;
+  background: color-mix(in oklab, var(--on-accent) 16%, transparent);
+  transition: background 0.4s var(--ease);
+}
+.toast-icon svg { width: 15px; height: 15px; display: block; stroke-width: 2.05; }
+.toast-text { min-width: 0; overflow-wrap: anywhere; }
+.toast.is-bumped .toast-icon { animation: icon-bump 0.34s var(--ease); }
+@keyframes icon-bump {
+  0% { transform: scale(1); }
+  35% { transform: scale(1.14); }
+  100% { transform: scale(1); }
+}
 
 /* A newer Tint: stays until it is dealt with, so it can be clicked, unlike the toasts below it. */
 #update {
@@ -2160,14 +2221,15 @@ svg[data-ic] .p-plus, svg[data-ic] .p-one {
   font-size: 13.5px;
   box-shadow: 0 12px 28px -12px rgb(0 0 0 / 0.6);
   pointer-events: auto;
-  animation: toast-in 0.4s var(--ease);
+  animation: update-in 0.4s var(--ease);
 }
 #update[hidden] { display: none; }
 .update-bar { height: 4px; margin-top: 10px; border-radius: 2px; background: var(--hover); overflow: hidden; }
 .update-bar span { display: block; height: 100%; background: var(--accent); transition: width 0.3s var(--ease); }
 .update-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; margin-top: 10px; }
 .update-actions:empty { display: none; }
-@keyframes toast-in { from { opacity: 0; translate: 0 14px; scale: 0.96; } }
+@keyframes toast-in { from { opacity: 0; translate: 0 10px; } }
+@keyframes update-in { from { opacity: 0; translate: 0 14px; scale: 0.96; } }
 
 /* ---- the browsing pane at other widths ---------------------------------------------------------- */
 
@@ -2224,7 +2286,8 @@ svg[data-ic] .p-plus, svg[data-ic] .p-one {
   .transport { grid-area: transport; gap: 2px; margin: 0; }
   .play-btn { width: 46px; height: 46px; margin: 0 4px; }
   .play-btn svg { width: 24px; height: 24px; }
-  #toasts { left: 16px; right: 16px; bottom: 108px; }
+  #toasts { left: 16px; bottom: 108px; }
+  #toast-stack { width: min(calc(46ch + 34px), calc(100vw - 32px)); }
 }
 
 /* Room for the volume as well. */
@@ -2241,7 +2304,8 @@ svg[data-ic] .p-plus, svg[data-ic] .p-one {
   #browse { display: none; }
   #deck { border-right: 0; }
   .only-mini { display: inline-grid; }
-  #toasts { left: 16px; right: 16px; }
+  #toasts { left: 16px; }
+  #toast-stack { width: min(calc(46ch + 34px), calc(100vw - 32px)); }
   #update { display: none; }
 }
 

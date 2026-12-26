@@ -47,17 +47,17 @@ export function togetherView({ params } = {}) {
   async function start() {
     if (busy) return;
     busy = true;
-    try { await together.host(); } catch (e) { toast(e?.message || "Music Together couldn't start."); }
+    try { await together.host(); } catch (e) { toast(e?.message || "Music Together couldn't start.", { icon: 'alert' }); }
     busy = false;
     draw();
   }
 
   async function joinTyped() {
     const code = codeIn(typed);
-    if (!code) { toast('That doesn\'t look like a Music Together code. It is five groups of five letters and numbers.', { ms: 5000 }); return; }
+    if (!code) { toast('That doesn\'t look like a Music Together code. It is five groups of five letters and numbers.', { ms: 5000, icon: 'alert' }); return; }
     if (busy) return;
     busy = true;
-    try { await together.join(code); } catch (e) { toast(e?.message || "Couldn't join."); }
+    try { await together.join(code); } catch (e) { toast(e?.message || "Couldn't join.", { icon: 'alert' }); }
     busy = false;
     draw();
   }
@@ -125,21 +125,21 @@ export function togetherView({ params } = {}) {
     async function share() {
       try {
         await together.sharePicks(shared ? [] : likes.merged().tracks);
-        toast('Picks sent to the Jam.');
-      } catch (e) { toast(e.message); }
+        toast('Picks sent to the Jam.', { icon: 'check' });
+      } catch (e) { toast(e.message, { icon: 'alert' }); }
     }
     async function addMore() {
       try {
         const count = await together.sharePicks(likes.merged().tracks, { more: true });
-        if (count) toast(`Added ${count} more liked songs to the Match.`);
-      } catch (e) { toast(e.message); }
+        if (count) toast(`Added ${count} more liked songs to the Match.`, { icon: 'listPlus' });
+      } catch (e) { toast(e.message, { icon: 'alert' }); }
     }
     async function save() {
       const mix = await together.makeMatch();
       if (!mix) return;
-      if (!mix.tracks.length) return toast('No matching songs available on your services.');
+      if (!mix.tracks.length) return toast('No matching songs available on your services.', { icon: 'alert' });
       const list = collection.createPlaylist(mix.title, mix.tracks, { from: { kind: 'match' } });
-      toast(`Saved ${mix.tracks.length} of ${mix.total} songs in Tint.`);
+      toast(`Saved ${mix.tracks.length} of ${mix.total} songs in Tint.`, { icon: 'check' });
       location.hash = list.href;
     }
     const label = matchPeople.length

@@ -18,11 +18,12 @@ import * as player from './player.js';
 import * as apple from './apple.js';
 import * as youtube from './youtube.js';
 import * as spotify from './spotify.js';
-import { local } from './library.js';
+import { local, refresh as refreshLocal } from './library.js';
 import { prefs, onChange as onPrefs } from './prefs.js';
 import { bestMatch } from './match.js';
 import { toast } from './ui.js';
 import { openRoom, newCode, codeIn } from './relay.js';
+import { createMatchFiles } from './match-file.js';
 import * as update from './update.js';
 
 const NAME_KEY = 'tint.together.name';
@@ -300,7 +301,10 @@ let samples = [];
 
 // Tint Match is opt-in. Only a sample travels to the room, never a file path or the library.
 const matchPicks = new Map();
+const pickOwners = new WeakMap(); // a pick object -> the peer id that offered it
 let matchJob = null;
+let matchFiles = null;
+let fileQueue = Promise.resolve();
 
 const normPick = text => (text || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 export const pickKey = song => normPick(song?.title) + '/' + normPick(song?.artist);
@@ -351,6 +355,7 @@ function receivePicks(message, from) {
   if (!Array.isArray(message.songs) || !(from === hostId || session.people.some(p => p.id === from))) return;
   const songs = message.songs.slice(0, MATCH_STEP).map(fromWire).filter(Boolean);
   if (!songs.length) return;
+  for (const song of songs) pickOwners.set(song, from);
   if (message.mode === 'add') {
     const prev = matchPicks.get(from) || [];
     matchPicks.set(from, dedupePicks(prev, songs, MATCH_MAX_PER_PERSON));
@@ -371,6 +376,7 @@ export async function sharePicks(tracks, { more = false } = {}) {
   const active = room;
   if (!active || everyone().length < 2) throw new Error('Wait for another listener to join.');
   const existing = matchPicks.get(active.me) || [];
+  for (const s of existing) pickOwners.set(s, active.me);
   if (more) {
     if (existing.length >= MATCH_MAX_PER_PERSON) throw new Error(`You've already shared ${MATCH_MAX_PER_PERSON} songs.`);
     const seen = new Set();
@@ -387,6 +393,7 @@ export async function sharePicks(tracks, { more = false } = {}) {
       if (seen.has(key) || (wire.isrc && seen.has(wire.isrc))) continue;
       seen.add(key);
       if (wire.isrc) seen.add(wire.isrc);
+      pickOwners.set(wire, active.me);
       added.push(wire);
     }
     if (!added.length) throw new Error('No more new liked songs to add.');
@@ -406,7 +413,9 @@ export async function sharePicks(tracks, { more = false } = {}) {
       const track = pool[index];
       pool[index] = pool.at(-1);
       pool.pop();
-      songs.push(wirePick(track));
+      const wire = wirePick(track);
+      pickOwners.set(wire, active.me);
+      songs.push(wire);
     }
   }
   if (!songs.length) throw new Error('No liked songs available yet. Load Liked songs and try again.');
@@ -481,6 +490,54 @@ export async function fillMissingArt(tracks) {
   return artById;
 }
 
+async function receiveLocalSong(song, peer) {
+  if (!matchFiles) return null;
+  const saved = await matchFiles.request(song, peer);
+  if (!saved?.fileId) return null;
+  await refreshLocal().catch(() => {});
+  found.clear(); // a local file arrived; earlier lookups for it cached "not found"
+  let track = local.tracks.find((t) => t.fileId === saved.fileId);
+  if (!track) {
+    track = {
+      id: 'l:' + saved.fileId,
+      source: 'local',
+      fileId: saved.fileId,
+      title: saved.title || song.title,
+      artist: saved.artist || song.artist,
+      albumArtist: saved.albumArtist || saved.artist || song.artist,
+      album: saved.album || song.album || 'Unknown album',
+      genre: '',
+      trackNo: 0,
+      discNo: 1,
+      year: 0,
+      duration: saved.duration || song.duration || 0,
+      added: Math.floor(Date.now() / 1000),
+      art: saved.art ? { key: saved.art } : null,
+      ext: saved.ext || '',
+      playable: saved.playable !== false,
+      reason: saved.reason || null,
+    };
+    track.haystack = `${track.title}\n${track.artist}\n${track.album}`.toLowerCase();
+  }
+  return track.playable !== false ? track : null;
+}
+
+/** One file at a time: a small memory footprint and a calmer sender. */
+function receiveLocalSongOneAtATime(song, peer) {
+  const run = fileQueue.then(() => receiveLocalSong(song, peer), () => receiveLocalSong(song, peer));
+  fileQueue = run.catch(() => {});
+  return run;
+}
+
+/** The local track a peer may ask for: only songs this PC itself shared as Match picks. */
+function localSharedPick(song) {
+  const active = room;
+  if (!active || song?.from !== 'local') return null;
+  const pick = bestMatch(song, matchPicks.get(active.me) || []);
+  if (!pick || pick.from !== 'local') return null;
+  return bestMatch(pick, local.tracks.filter((t) => t.playable !== false && t.fileId)) || null;
+}
+
 export async function makeMatch({ pickKeys = null } = {}) {
   const people = contributors();
   if (matchJob || !room || !matchPicks.has(room.me) || people.length < 2) return;
@@ -493,7 +550,16 @@ export async function makeMatch({ pickKeys = null } = {}) {
   try {
     const tracks = [];
     for (let i = 0; i < songs.length; i += 3) {
-      const results = await Promise.all(songs.slice(i, i + 3).map(resolve));
+      const results = await Promise.all(songs.slice(i, i + 3).map(async (song) => {
+        const direct = await resolve(song);
+        if (direct) return direct;
+        // A local song shared by another listener only exists on their PC: bring the file over
+        // when no service or file here can play the same recording, then use it from the library.
+        const owner = pickOwners.get(song);
+        if (song.from !== 'local' || !owner || owner === room?.me) return null;
+        const track = await receiveLocalSongOneAtATime(song, owner);
+        return track ? { via: 'file', service: 'pc', track } : null;
+      }));
       if (matchJob !== job) return;
       for (const result of results) {
         if (result && !tracks.some(t => t.id === result.track.id)) tracks.push(result.track);
@@ -547,6 +613,7 @@ async function open(code) {
   const opened = await openRoom(code, {
     onMessage: (message, from) => {
       if (room !== opened) return;
+      if (matchFiles?.handle(message, from)) return;
       if (message?.type === 'match-picks') receivePicks(message, from);
       else if (session.role === 'host') hostHears(message, from);
       else if (session.role === 'guest' || session.role === 'joining') guestHears(message, from);
@@ -554,6 +621,8 @@ async function open(code) {
     onStatus: (n) => { if (room === opened) { session.relays = n; changed(); } },
   });
   room = opened;
+  matchFiles?.close();
+  matchFiles = createMatchFiles({ send, me: () => room?.me || '', findLocal: localSharedPick });
   session.code = code;
 }
 
@@ -565,6 +634,8 @@ function clearTimers() {
 function every(ms, fn) { timers.push(setInterval(fn, ms)); }
 
 function reset() {
+  matchFiles?.close();
+  matchFiles = null;
   matchJob = null;
   matchPicks.clear();
   clearTimers();
@@ -610,8 +681,8 @@ export function setJam(change) {
   session.jam = { ...session.jam, ...change };
   try { localStorage.setItem(JAM_KEY, JSON.stringify(session.jam)); } catch { /* only this time */ }
   if (change.turns) arrange();
-  if ('turns' in change) toast(change.turns ? 'Up next takes turns between everyone.' : 'Up next plays in the order songs were added.');
-  if ('open' in change) toast(change.open ? 'Everyone can play, pause and skip.' : 'Only you play, pause and skip now.');
+  if ('turns' in change) toast(change.turns ? 'Up next takes turns between everyone.' : 'Up next plays in the order songs were added.', { icon: 'info' });
+  if ('open' in change) toast(change.open ? 'Everyone can play, pause and skip.' : 'Only you play, pause and skip now.', { icon: 'info' });
   tell();
   changed();
 }
@@ -696,7 +767,7 @@ function startHostTimers() {
   clearTimers();
   every(BEAT_MS, () => {
     for (const [id, guest] of guests) {
-      if (Date.now() - guest.seen > GONE_MS) { guests.delete(id); toast(`${guest.name} left Music Together.`); }
+      if (Date.now() - guest.seen > GONE_MS) { guests.delete(id); toast(`${guest.name} left Music Together.`, { icon: 'users' }); }
     }
     listPeople();
     tell({ beat: true });
@@ -733,7 +804,7 @@ function startGuestTimers() {
         return;
       }
     }
-    if (quiet > HOST_GONE_MS) { toast(`Lost touch with ${session.hostName}'s session.`); leave(); return; }
+    if (quiet > HOST_GONE_MS) { toast(`Lost touch with ${session.hostName}'s session.`, { icon: 'alert' }); leave(); return; }
     if ((quiet > HOST_QUIET_MS) !== session.hostQuiet) { session.hostQuiet = !session.hostQuiet; changed(); }
     keepInStep();
   });
@@ -751,7 +822,7 @@ export async function host({ code = null, jam = null, toastText = null } = {}) {
   if (needsSpotify(player.current())) player.routeCurrent();
   startHostTimers();
   tell();
-  if (toastText) toast(toastText);
+  if (toastText) toast(toastText, { icon: 'users' });
   changed();
   return session.code;
 }
@@ -801,14 +872,14 @@ async function hostHears(message, from) {
   if (message.type === 'hello') {
     const name = clip(message.name, 40) || 'A friend';
     const list = Array.isArray(message.services) ? message.services.filter((s) => SERVICE_NAMES[s]).slice(0, 4) : [];
-    if (!guest) toast(`${name} joined Music Together.`);
+    if (!guest) toast(`${name} joined Music Together.`, { icon: 'users' });
     guests.set(from, { name, services: list, seen: Date.now(), joinedAt: guest?.joinedAt ?? Date.now() });
     listPeople();
     tellSoon();
   } else if (message.type === 'ping') {
     send({ type: 'pong', to: from, id: clip(message.id, 20), t0: Number(message.t0) || 0, t1: Date.now() });
   } else if (message.type === 'bye') {
-    if (guest) { guests.delete(from); toast(`${guest.name} left Music Together.`); listPeople(); tellSoon(); }
+    if (guest) { guests.delete(from); toast(`${guest.name} left Music Together.`, { icon: 'users' }); listPeople(); tellSoon(); }
   } else if (message.type === 'control' && guest) {
     if (!session.jam.open) { send({ type: 'note', to: from, text: `${shownName()} is choosing the music right now. You can add songs.` }); return; }
     const { action } = message;
@@ -825,7 +896,7 @@ async function hostHears(message, from) {
       if (at > 0) { did = `played "${clip(state.queue[at].title, 60)}"`; player.jumpTo(at); }
     }
     if (did) {
-      toast(`${guest.name} ${did}.`);
+      toast(`${guest.name} ${did}.`, { icon: 'info' });
       send({ type: 'note', not: from, text: `${guest.name} ${did}.` });
     }
   } else if (message.type === 'suggest' && guest) {
@@ -849,7 +920,7 @@ async function hostHears(message, from) {
           player.replaceUpcoming(queue.slice(index + 1));
         }
       }
-      toast(tracks.length === 1 ? `${guest.name} added "${tracks[0].title}".` : `${guest.name} added ${tracks.length} songs.`);
+      toast(tracks.length === 1 ? `${guest.name} added "${tracks[0].title}".` : `${guest.name} added ${tracks.length} songs.`, { icon: 'listPlus' });
     }
     if (missing) {
       const what = songs.length === 1 ? `"${songs[0].title}" isn't` : `${missing} of those songs aren't`;
@@ -915,7 +986,7 @@ export function transferHost(targetId, { leaving = false, quiet = false } = {}) 
     guests.clear();
     addedBy = new WeakMap();
     reset();
-    if (!quiet) toast(`Left Music Together. ${target.name} is hosting now.`);
+    if (!quiet) toast(`Left Music Together. ${target.name} is hosting now.`, { icon: 'users' });
     changed();
     return true;
   }
@@ -951,7 +1022,7 @@ export function transferHost(targetId, { leaving = false, quiet = false } = {}) 
     if (addedBy.get(t) === 'host' || !addedBy.has(t)) addedBy.set(t, oldMe);
   }
   startGuestTimers();
-  toast(`${target.name} is now hosting Music Together.`);
+  toast(`${target.name} is now hosting Music Together.`, { icon: 'users' });
   changed();
   return true;
 }
@@ -1021,7 +1092,7 @@ async function promoteToHost(payload, { oldHostId = null, oldHostLeaving = false
   }
   startHostTimers();
   tell();
-  toast(reason === 'lost' ? 'Lost touch with the host — you are hosting now.' : 'You are now hosting Music Together.');
+  toast(reason === 'lost' ? 'Lost touch with the host - you are hosting now.' : 'You are now hosting Music Together.', { icon: reason === 'lost' ? 'alert' : 'users' });
   changed();
 }
 
@@ -1062,7 +1133,7 @@ export async function join(code, { toastText = null } = {}) {
         return;
       }
     }
-    if (quiet > HOST_GONE_MS) { toast(`Lost touch with ${session.hostName}'s session.`); leave(); return; }
+    if (quiet > HOST_GONE_MS) { toast(`Lost touch with ${session.hostName}'s session.`, { icon: 'alert' }); leave(); return; }
     if ((quiet > HOST_QUIET_MS) !== session.hostQuiet) { session.hostQuiet = !session.hostQuiet; changed(); }
     keepInStep();
   });
@@ -1071,7 +1142,7 @@ export async function join(code, { toastText = null } = {}) {
   setTimeout(() => {
     if (room === mine && session.role === 'joining') {
       session._joinToast = null;
-      toast('No one is hosting with that code right now. Check it, or ask for a new one.', { ms: 6000 });
+      toast('No one is hosting with that code right now. Check it, or ask for a new one.', { ms: 6000, icon: 'alert' });
       leave();
     }
   }, JOIN_WAIT_MS);
@@ -1093,7 +1164,7 @@ function guestHears(message, from) {
       before = player.snapshot();
       session.role = 'guest';
       document.body.classList.add('is-following');
-      toast(session._joinToast || `Listening with ${clip(message.host, 40) || 'a friend'}.`);
+      toast(session._joinToast || `Listening with ${clip(message.host, 40) || 'a friend'}.`, { icon: 'users' });
       session._joinToast = null;
       for (let i = 0; i < 3; i++) setTimeout(ping, i * 900);
     }
@@ -1137,7 +1208,7 @@ function guestHears(message, from) {
     if (spotifyTag && message.spotify === spotifyTag && !sameSpotify) {
       sameSpotify = true;
       found.clear();
-      toast(`You and ${session.hostName} are signed in to the same Spotify account, which plays on one device at a time. Your Tint plays from your other services and files instead.`, { ms: 9000 });
+      toast(`You and ${session.hostName} are signed in to the same Spotify account, which plays on one device at a time. Your Tint plays from your other services and files instead.`, { ms: 9000, icon: 'alert' });
       if (!session.via || session.via.service === 'spotify') turnShown = null; // look again, without Spotify
     }
     // A song this PC couldn't find, now with its ISRC (the host found it out since): look again.
@@ -1159,7 +1230,7 @@ function guestHears(message, from) {
     offset = samples.reduce((best, s) => (s.rtt < best.rtt ? s : best)).offset;
   } else if (message.type === 'note') {
     if (message.not && message.not === room?.me) return; // about what this PC did itself
-    toast(clip(message.text, 200), { ms: message.not ? 3200 : 6000 });
+    toast(clip(message.text, 200), { ms: message.not ? 3200 : 6000, icon: message.not ? 'alert' : 'info' });
   } else if (message.type === 'handoff') {
     const trusted = from === hostId || (message.auto === true && message.fromHost === hostId && Date.now() - lastHeard > HOST_QUIET_MS);
     if (!trusted || !message.to) return;
@@ -1177,10 +1248,10 @@ function guestHears(message, from) {
     session.people = session.people
       .filter((p) => !(message.leaving && p.id === oldHost))
       .map((p) => ({ ...p, host: p.id === targetId }));
-    toast(`${session.hostName || 'A friend'} is now hosting Music Together.`);
+    toast(`${session.hostName || 'A friend'} is now hosting Music Together.`, { icon: 'users' });
     changed();
   } else if (message.type === 'end') {
-    toast(`${session.hostName || 'The host'} ended Music Together.`);
+    toast(`${session.hostName || 'The host'} ended Music Together.`, { icon: 'users' });
     leave({ quiet: true });
   }
 }
@@ -1319,7 +1390,7 @@ function notHost() {
   toldNotHost = Date.now();
   toast(session.jam.open
     ? `${session.hostName || 'The host'} looks after the queue. You can add songs, play, pause and skip.`
-    : `${session.hostName || 'The host'} is choosing the music. You can add songs to the queue.`);
+    : `${session.hostName || 'The host'} is choosing the music. You can add songs to the queue.`, { icon: 'info' });
 }
 
 function suggest(tracks, mode) {
@@ -1327,7 +1398,7 @@ function suggest(tracks, mode) {
   if (!list.length) return;
   send({ type: 'suggest', mode, tracks: list.map(toWire) });
   const to = session.hostName || 'the host';
-  toast(list.length === 1 ? `Sent "${list[0].title}" to ${to}'s queue.` : `Sent ${list.length} songs to ${to}'s queue.`);
+  toast(list.length === 1 ? `Sent "${list[0].title}" to ${to}'s queue.` : `Sent ${list.length} songs to ${to}'s queue.`, { icon: 'listPlus' });
 }
 
 /** What a guest's own controls do instead (see setGuard in player.js). */
@@ -1357,11 +1428,11 @@ function guard(action, ...details) {
       if (player.state.playing || player.state.loading) {
         session.detached = true;
         quietly(() => player.toggle());
-        toast('Paused here. The others carry on; press play to catch up with them.', { ms: 5000 });
+        toast('Paused here. The others carry on; press play to catch up with them.', { ms: 5000, icon: 'info' });
       } else {
         session.detached = false;
         settleUntil = 0;
-        if (shared && !(shared.playing || shared.loading)) toast(`${session.hostName || 'The host'} has paused.`);
+        if (shared && !(shared.playing || shared.loading)) toast(`${session.hostName || 'The host'} has paused.`, { icon: 'info' });
         else keepInStep();
       }
       changed();
@@ -1418,8 +1489,8 @@ export function leave({ quiet = false, endAll = false } = {}) {
     player.reinstate(before);
     before = null;
   }
-  if (!quiet && was === 'guest') toast(`Left ${name || 'the'} session.`);
-  if (!quiet && was === 'host') toast('Ended Music Together.');
+  if (!quiet && was === 'guest') toast(`Left ${name || 'the'} session.`, { icon: 'users' });
+  if (!quiet && was === 'host') toast('Ended Music Together.', { icon: 'users' });
   changed();
 }
 

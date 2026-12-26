@@ -107,9 +107,10 @@ export function open() {
         if (!path && artFallback(track.art)) ({ path } = await post('/api/save-art', { url: artFallback(track.art), name }));
         if (!path) throw new Error();
         savedTo = path;
-      } catch {
+      } catch (e) {
         button.disabled = false;
-        button.lastChild.textContent = "Couldn't save. Try again";
+        button.lastChild.textContent = 'Save cover';
+        toast(e?.message || "Couldn't save the cover. Try again.", { ms: 6000, icon: 'alert' });
         return;
       }
       draw();
@@ -135,9 +136,9 @@ export function open() {
           onclick: async () => {
             try {
               const res = await likes.toggleLike(track);
-              toast(res.liked ? `Liked "${track.title}" on ${res.syncedTo.join(', ')}` : `Removed "${track.title}" from Liked (${res.syncedTo.join(', ')})`);
+              toast(res.liked ? `Liked "${track.title}" on ${res.syncedTo.join(', ')}` : `Removed "${track.title}" from Liked (${res.syncedTo.join(', ')})`, { icon: res.liked ? 'heartFilled' : 'heart' });
             } catch (e) {
-              toast(e?.message || "Couldn't sync like.", { ms: 5000 });
+              toast(e?.message || "Couldn't sync like.", { ms: 5000, icon: 'alert' });
             }
             draw();
           },

@@ -59,6 +59,7 @@
   let fadingOutUntil = 0; // a stopped song is still fading out under the next one until then
   let gate = null;        // { token, at, ms }: silent until the newly asked video's own media is loaded
   let mediaToken = 0;    // bumps on loadstart/loadedmetadata of a media resource in the site's player
+  let restartAt = 0;      // same-id repeat/play just sought and played; a lingering state 0 isn't a new end
 
   // Equal power, the same as Tint's own fades, so a crossfade from here matches one from there.
   const loudness = () => (level === null ? null : Math.round(level * Math.sin(gain * Math.PI / 2)));
@@ -145,6 +146,7 @@
     }
     const id = p.getVideoData()?.video_id;
     const state = p.getPlayerState(); // 1 playing, 2 paused, 3 buffering, 0 ended, -1 and 5 not started
+    if (state === 1) restartAt = 0;
 
     if (id !== wanted) {
       // Never let the site's own next pick (or the previous song while a new one loads) sound.
@@ -194,6 +196,15 @@
       return;
     }
     if (state === 0) {
+      // A same-song repeat seeks and presses play; the site can still report 0 for a beat. Don't
+      // mistake that for another ended event (it would restart the repeat in a loop; the song
+      // would just sit paused). Nudge play once and report loading until it actually starts.
+      if (restartAt && Date.now() - restartAt < 1000) {
+        if (!holding && Date.now() - restartAt > 150) p.playVideo();
+        tellState(p, id, holding ? 'paused' : 'loading', null);
+        return;
+      }
+      restartAt = 0;
       finished = true;
       gate = null;
       fade(0, 0);
@@ -246,10 +257,12 @@
         // The song that is already loaded (repeat, or the same one picked again) only needs rewinding.
         if (again) {
           gate = null;
+          restartAt = holding ? 0 : Date.now();
           p.seekTo(initialPosition, true);
           initialPosition = null;
           if (holding) { fade(0, 0); p.pauseVideo(); } else { p.playVideo(); fade(1, ms || 80); }
         } else {
+          restartAt = 0;
           // Arm the silent gate BEFORE opening: whatever sounds during navigation cannot be heard.
           gate = { token: mediaToken, at: Date.now(), ms };
           fade(0, 0);
@@ -266,7 +279,11 @@
       }
     } else if (ask.do === 'play') {
       // Playing a finished song again starts it over.
-      if (finished && p.getVideoData()?.video_id === wanted) { finished = false; p.seekTo(0, true); }
+      if (finished && p.getVideoData()?.video_id === wanted) {
+        finished = false;
+        restartAt = Date.now();
+        p.seekTo(0, true);
+      }
       gate = null;
       holding = false;
       monitor(true);
@@ -275,6 +292,7 @@
     } else if (ask.do === 'pause') {
       // Reported as paused at once; the player itself pauses when the fade is over.
       gate = null;
+      restartAt = 0;
       holding = true;
       fadeIn = 0;
       fade(0, ask.fade, () => {
@@ -294,6 +312,7 @@
       // Another engine has the next song; this one fades out under it, or stops at once.
       wanted = null;
       gate = null;
+      restartAt = 0;
       fadeIn = 0;
       monitor(false);
       fade(0, ask.fade, () => { if (!wanted) player()?.pauseVideo(); });

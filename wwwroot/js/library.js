@@ -29,6 +29,7 @@ function build(payload) {
     duration: t.duration,
     added: t.added,
     art: t.art ? { key: t.art } : null,
+    ext: t.ext || '',
     playable: t.playable,
     reason: t.reason,
     haystack: `${t.title}\n${t.artist}\n${t.album || ''}`.toLowerCase(),
@@ -73,7 +74,7 @@ function build(payload) {
   local.loaded = true;
 }
 
-async function refresh() {
+export async function refresh() {
   const payload = await get('/api/library');
   version = payload.version;
   local.scanning = payload.scanning;

@@ -68,7 +68,7 @@ export async function restart() {
   set(next);
   if (!next || next.state === 'failed') {
     cancel?.();
-    if (next?.state === 'failed') toast(next.error, { ms: 8000 });
+    if (next?.state === 'failed') toast(next.error, { ms: 8000, icon: 'alert' });
   }
 }
 

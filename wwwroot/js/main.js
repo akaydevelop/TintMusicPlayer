@@ -304,7 +304,7 @@ function openMusicLink(raw, { fromSearch = false, notify = false } = {}) {
     clearBox();
     notePasted(listed);
     location.hash = '#/playlist/y/' + encodeURIComponent(listed);
-    if (notify) toast('Opened YouTube Music playlist in Tint');
+    if (notify) toast('Opened YouTube Music playlist in Tint', { icon: 'link' });
     return true;
   }
 
@@ -314,13 +314,13 @@ function openMusicLink(raw, { fromSearch = false, notify = false } = {}) {
   if (spotted && spotify.isSignedIn() && (spotted.kind === 'playlist' || spotted.kind === 'album')) {
     clearBox();
     location.hash = `#/${spotted.kind}/s/${encodeURIComponent(spotted.id)}`;
-    if (notify) toast(`Opened Spotify ${spotted.kind} in Tint`);
+    if (notify) toast(`Opened Spotify ${spotted.kind} in Tint`, { icon: 'link' });
     return true;
   }
   if (spottedArtist && spotify.isSignedIn()) {
     clearBox();
     location.hash = `#/artist/s/${encodeURIComponent(spottedArtist)}`;
-    if (notify) toast('Opened Spotify artist in Tint');
+    if (notify) toast('Opened Spotify artist in Tint', { icon: 'link' });
     return true;
   }
 
@@ -329,14 +329,14 @@ function openMusicLink(raw, { fromSearch = false, notify = false } = {}) {
   if (appleLink && apple.isSignedIn()) {
     clearBox();
     location.hash = `#/${appleLink.kind}/a/${encodeURIComponent(appleLink.id)}`;
-    if (notify) toast(`Opened Apple Music ${appleLink.kind} in Tint`);
+    if (notify) toast(`Opened Apple Music ${appleLink.kind} in Tint`, { icon: 'link' });
     return true;
   }
 
   // Any other external link (tracks, signed-out Spotify/Apple links, YouTube songs) opens via search.
   if (!fromSearch) {
     location.hash = '#/search/' + encodeURIComponent(s);
-    if (notify) toast('Opened link in Tint');
+    if (notify) toast('Opened link in Tint', { icon: 'link' });
     return true;
   }
   return false;
@@ -374,7 +374,7 @@ function handleExternalLink(raw) {
     return;
   }
   if (!isMusicLink(url)) {
-    toast('Only Spotify, Apple Music, and YouTube Music links can be opened.', { ms: 4000 });
+    toast('Only Spotify, Apple Music, and YouTube Music links can be opened.', { ms: 4000, icon: 'alert' });
     return;
   }
   const now = Date.now();

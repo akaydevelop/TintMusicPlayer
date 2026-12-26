@@ -37,7 +37,7 @@ sealed class Track
 /// <summary>The music files on this PC: scanned once, cached, and kept fresh by folder watchers.</summary>
 sealed partial class Library : IDisposable
 {
-    static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
+    internal static readonly HashSet<string> AudioExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ".mp3", ".m4a", ".m4b", ".aac", ".flac", ".wav", ".ogg", ".oga", ".opus", ".m4p",
     };

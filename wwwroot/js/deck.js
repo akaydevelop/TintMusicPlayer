@@ -63,9 +63,9 @@ export function initDeck({ onAddToPlaylist = null } = {}) {
     if (!track) return;
     try {
       const res = await likes.toggleLike(track);
-      toast(res.liked ? `Liked "${track.title}" on ${res.syncedTo.join(', ')}` : `Removed "${track.title}" from Liked (${res.syncedTo.join(', ')})`);
+      toast(res.liked ? `Liked "${track.title}" on ${res.syncedTo.join(', ')}` : `Removed "${track.title}" from Liked (${res.syncedTo.join(', ')})`, { icon: res.liked ? 'heartFilled' : 'heart' });
     } catch (e) {
-      toast(e?.message || "Couldn't sync like.", { ms: 5000 });
+      toast(e?.message || "Couldn't sync like.", { ms: 5000, icon: 'alert' });
     }
   });
   els['b-lyrics'].addEventListener('click', () => {
@@ -115,9 +115,9 @@ export function initDeck({ onAddToPlaylist = null } = {}) {
           run: async () => {
             try {
               const res = await likes.toggleLike(track);
-              toast(res.liked ? `Liked "${track.title}" on ${res.syncedTo.join(', ')}` : `Removed "${track.title}" from Liked (${res.syncedTo.join(', ')})`);
+              toast(res.liked ? `Liked "${track.title}" on ${res.syncedTo.join(', ')}` : `Removed "${track.title}" from Liked (${res.syncedTo.join(', ')})`, { icon: res.liked ? 'heartFilled' : 'heart' });
             } catch (err) {
-              toast(err?.message || "Couldn't sync like.", { ms: 5000 });
+              toast(err?.message || "Couldn't sync like.", { ms: 5000, icon: 'alert' });
             }
           },
         },
@@ -336,7 +336,7 @@ function drawState() {
   els['t-format'].textContent = format ? `${format.codec} ${format.kbps} kbps` : '';
   els['t-format'].title = format ? 'What YouTube is sending for this song' : '';
 
-  if (error && error !== shownError) toast(error, { ms: 5000 });
+  if (error && error !== shownError) toast(error, { ms: 5000, icon: 'alert' });
   shownError = error;
 }
 

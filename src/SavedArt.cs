@@ -9,7 +9,7 @@ namespace Tint;
 static class SavedArt
 {
     static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(30) };
-    static readonly string[] ArtHosts = ["mzstatic.com", "googleusercontent.com", "ytimg.com", "ggpht.com"];
+    static readonly string[] ArtHosts = ["mzstatic.com", "googleusercontent.com", "ytimg.com", "ggpht.com", "scdn.co", "spotifycdn.com"];
 
     public static string Folder
     {

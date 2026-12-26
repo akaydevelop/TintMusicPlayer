@@ -91,6 +91,9 @@ const ICONS = {
   pen: '<path class="p-all" d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497zM15 5l4 4"/>',
   tag: '<g class="p-all"><path d="M12.586 2.586A2 2 0 0 0 11.172 2H4a2 2 0 0 0-2 2v7.172a2 2 0 0 0 .586 1.414l8.704 8.704a2.426 2.426 0 0 0 3.42 0l6.58-6.58a2.426 2.426 0 0 0 0-3.42z"/><circle cx="7.5" cy="7.5" r=".75" fill="currentColor"/></g>',
   copy: '<path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/><rect class="p-front" width="14" height="14" x="8" y="8" rx="2" ry="2"/>',
+  link: '<path d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2"/><path d="M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2"/>',
+  info: '<circle cx="12" cy="12" r="9"/><path d="M12 11v5M12 8h.01"/>',
+  alert: '<path d="M10.3 3.7 2.4 17.5A2 2 0 0 0 4.1 20.5h15.8a2 2 0 0 0 1.7-3L13.7 3.7a2 2 0 0 0-3.4 0z"/><path d="M12 9v4.5M12 17h.01"/>',
   download: '<path class="p-arrow" d="M12 15V3m-5 7 5 5 5-5"/><path class="p-tray" d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>',
   heart: '<path class="p-ring" d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" opacity="0" stroke="currentColor" stroke-width="1.5"/><path class="p-h" d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z"/>',
   heartFilled: '<path class="p-ring" d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" opacity="0" stroke="currentColor" stroke-width="1.5"/><path class="p-h" d="M19 14c1.49-1.46 3-3.21 3-5.5A5.5 5.5 0 0 0 16.5 3c-1.76 0-3 .5-4.5 2-1.5-1.5-2.74-2-4.5-2A5.5 5.5 0 0 0 2 8.5c0 2.3 1.5 4.05 3 5.5l7 7Z" fill="currentColor"/>',
@@ -282,20 +285,95 @@ export function cover(art, size, { lazy = true } = {}) {
 
 // ---- toast --------------------------------------------------------------------------------------
 
-export function toast(message, { ms = 3200 } = {}) {
-  const host = $('toasts');
-  const el = h('div', { class: 'toast' }, message);
-  host.append(el);
+const MAX_TOASTS = 3;
+const TOAST_OUT_MS = 250;
+const toastLists = new WeakMap(); // stack -> active toasts, oldest first
+const toastStacks = new Set();
+let toastRefitBound = false;
+
+/** Animates the stack's height with its tallest card (1 line <-> 2 lines) instead of snapping. */
+function fitStack(stack, animate = true) {
+  const prev = stack.getBoundingClientRect().height;
+  stack.style.transition = 'none';
+  stack.style.height = 'auto';
+  const next = stack.getBoundingClientRect().height;
+  stack.style.height = `${prev || next}px`;
+  if (animate && prev && Math.abs(next - prev) > 0.5) {
+    void stack.offsetWidth;
+    stack.style.transition = '';
+    stack.style.height = `${next}px`;
+  } else {
+    stack.style.height = `${next}px`;
+    stack.style.transition = '';
+  }
+}
+
+function refitToasts() {
+  for (const stack of toastStacks) fitStack(stack, false);
+}
+
+function restackToasts(list) {
+  list.forEach((entry, i) => {
+    entry.el.dataset.stack = String(list.length - 1 - i);
+  });
+}
+
+function leaveToast(stack, list, entry) {
+  if (entry.leaving) return;
+  entry.leaving = true;
+  clearTimeout(entry.timer);
+  const at = list.indexOf(entry);
+  if (at >= 0) list.splice(at, 1);
+  restackToasts(list);
+  entry.el.classList.add('is-leaving');
   setTimeout(() => {
-    el.classList.add('is-leaving');
-    setTimeout(() => el.remove(), 250);
-  }, ms);
+    entry.el.remove();
+    fitStack(stack, true);
+  }, TOAST_OUT_MS);
+}
+
+/**
+ * Shows a short message for a while in a stack of at most three, the newest in front. The same
+ * message already on screen stays for `ms` again instead of stacking up. `icon` names the glyph
+ * that says what the toast is about (see ICONS).
+ */
+export function toast(message, { ms = 3200, icon = 'info' } = {}) {
+  const stack = $('toast-stack');
+  if (!stack) return;
+  toastStacks.add(stack);
+  if (!toastRefitBound) {
+    toastRefitBound = true;
+    window.addEventListener('resize', refitToasts);
+    document.fonts?.ready?.then(refitToasts).catch(() => {});
+  }
+  let list = toastLists.get(stack);
+  if (!list) toastLists.set(stack, list = []);
+  const same = list.find((t) => t.text === message);
+  if (same) {
+    clearTimeout(same.timer);
+    same.timer = setTimeout(() => leaveToast(stack, list, same), ms);
+    // Same message stays where it is; a little icon beat is the feedback (no fade replay).
+    same.el.classList.remove('is-bumped');
+    void same.el.offsetWidth;
+    same.el.classList.add('is-bumped');
+    return;
+  }
+  while (list.length >= MAX_TOASTS) leaveToast(stack, list, list[0]);
+  const el = h('div', { class: 'toast' },
+    h('span', { class: 'toast-icon', 'aria-hidden': 'true', icon }),
+    h('span', { class: 'toast-text' }, message));
+  stack.append(el);
+  const entry = { el, text: message, timer: 0, leaving: false };
+  list.push(entry);
+  restackToasts(list);
+  fitStack(stack, true);
+  entry.timer = setTimeout(() => leaveToast(stack, list, entry), ms);
 }
 
 // ---- sharing ------------------------------------------------------------------------------------
 
 /** Puts text on the clipboard and says so with `done`. Returns whether it worked. */
-export async function copyText(text, done = 'Copied') {
+export async function copyText(text, done = 'Copied', icon = 'check') {
   try {
     await navigator.clipboard.writeText(text);
   } catch {
@@ -305,14 +383,14 @@ export async function copyText(text, done = 'Copied') {
     box.select();
     const copied = document.execCommand('copy');
     box.remove();
-    if (!copied) { toast("That couldn't be copied."); return false; }
+    if (!copied) { toast("That couldn't be copied.", { icon: 'alert' }); return false; }
   }
-  if (done) toast(done);
+  if (done) toast(done, { icon });
   return true;
 }
 
 /** Puts a song's link on the clipboard, to paste into a chat or anywhere else. */
-export const shareLink = (link) => copyText(link, 'Link copied. Paste it wherever you want to share the song.');
+export const shareLink = (link) => copyText(link, 'Link copied. Paste it wherever you want to share the song.', 'link');
 
 // ---- menu ---------------------------------------------------------------------------------------
 

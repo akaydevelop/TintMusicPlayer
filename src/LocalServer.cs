@@ -133,6 +133,7 @@ sealed class LocalServer : IDisposable
 
             var path = Uri.UnescapeDataString(req.Url!.AbsolutePath);
             if (path == "/spotify-callback") await ServeSpotifyCallback(req, res);
+            else if (path == "/api/match/song") await ServeReceivedSong(req, res);
             else if (path.StartsWith("/media/", StringComparison.Ordinal)) await ServeMedia(req, res, path[7..]);
             else if (path.StartsWith("/art/", StringComparison.Ordinal)) await ServeArt(req, res, path[5..]);
             else if (path.StartsWith("/api/", StringComparison.Ordinal)) await ServeApi(req, res, path[5..]);
@@ -323,6 +324,64 @@ sealed class LocalServer : IDisposable
     }
 
     // ---- API -----------------------------------------------------------------------------------
+
+    /// <summary>
+    /// Takes a song file sent by another Tint in a Tint Match, puts it in Music/Tint Match, adds that
+    /// folder to the music library and waits for the scan so the sender and receiver can play it.
+    /// </summary>
+    async Task ServeReceivedSong(HttpListenerRequest req, HttpListenerResponse res)
+    {
+        res.AddHeader("Cache-Control", "no-store");
+        if (req.HttpMethod != "POST") { res.StatusCode = 405; return; }
+        var name = req.QueryString["name"] ?? "Song.mp3";
+        string path;
+        try
+        {
+            path = await MatchSongs.Save(req.InputStream, name, req.ContentLength64);
+        }
+        catch (InvalidDataException ex)
+        {
+            res.StatusCode = 400;
+            await WriteJson(res, new { error = ex.Message });
+            return;
+        }
+
+        var folder = Path.GetDirectoryName(path)!;
+        if (!_settings.Folders.Contains(folder, StringComparer.OrdinalIgnoreCase))
+        {
+            _settings.Folders.Add(folder);
+            _settings.Save();
+        }
+        _library.Rescan();
+        Track? track = null;
+        var until = DateTime.UtcNow.AddSeconds(30);
+        while (DateTime.UtcNow < until)
+        {
+            track = _library.Tracks.FirstOrDefault(t => string.Equals(t.Path, path, StringComparison.OrdinalIgnoreCase));
+            if (track != null) break;
+            await Task.Delay(100);
+        }
+        if (track == null)
+        {
+            res.StatusCode = 504;
+            await WriteJson(res, new { error = "The song was saved, but Tint couldn't add it to the library yet." });
+            return;
+        }
+        await WriteJson(res, new
+        {
+            path,
+            fileId = track.Id,
+            title = track.Title,
+            artist = track.Artist,
+            album = track.Album,
+            albumArtist = track.AlbumArtist,
+            duration = Math.Round(track.Duration, 2),
+            art = track.ArtKey,
+            playable = track.Playable,
+            reason = track.Reason,
+            ext = Path.GetExtension(track.Path).TrimStart('.').ToLowerInvariant(),
+        });
+    }
 
     async Task ServeApi(HttpListenerRequest req, HttpListenerResponse res, string route)
     {
@@ -784,6 +843,7 @@ sealed class LocalServer : IDisposable
                 year = t.Year,
                 duration = Math.Round(t.Duration, 2),
                 art = t.ArtKey,
+                ext = Path.GetExtension(t.Path).TrimStart('.').ToLowerInvariant(),
                 added = t.Added,
                 playable = t.Playable,
                 reason = t.Reason,

@@ -194,6 +194,77 @@ test('YouTube page never lets site autoplay or stale buffers sound between songs
   }
 });
 
+test('YouTube page repeat-one restarts the same song without a duplicate ended event', async () => {
+  let receive, id = 'repeatvid01', position = 0, state = 0, volume = 0, muted = false, deferPlay = false;
+  const sent = [], listeners = {}, pauses = [];
+  const p = {
+    getVideoData: () => ({ video_id: id }), getPlayerState: () => state,
+    getCurrentTime: () => position, getDuration: () => 180,
+    getVolume: () => volume, setVolume: (v) => { volume = v; },
+    mute: () => { muted = true; }, unMute: () => { muted = false; },
+    classList: { contains: () => false },
+    addEventListener: noop,
+    seekTo: (at) => { position = at; },
+    pauseVideo: () => { pauses.push(id); state = 2; },
+    playVideo: () => {
+      if (!deferPlay) { state = 1; return; }
+      // The real player reports state 0 for a beat after playVideo() on an ended song.
+      setTimeout(() => { if (state === 0) state = 1; }, 220);
+    },
+  };
+  const app = {
+    handleNavigationEndpoint({ watchEndpoint }) { id = watchEndpoint.videoId; state = -1; },
+  };
+  const window = {
+    chrome: {
+      webview: {
+        addEventListener: (_, fn) => { receive = fn; },
+        postMessage: (message) => sent.push(message),
+      },
+    },
+  };
+  window.top = window;
+  runInNewContext(source('youtube-page').toString(), {
+    window, location: { host: 'music.youtube.com' }, setInterval, clearInterval, setTimeout, clearTimeout,
+    document: {
+      getElementById: () => p, querySelector: () => app,
+      addEventListener: (name, fn) => { listeners[name] = fn; },
+    },
+  });
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const send = (data) => receive({ data: { to: 'youtube', ...data } });
+  const ended = () => sent.filter((m) => m.is === 'ended' && m.id === 'repeatvid01').length;
+
+  try {
+    send({ do: 'volume', level: 0.8 });
+    send({ do: 'load', id: 'repeatvid01', autoplay: true, fade: 0 });
+    listeners.loadstart();
+    state = 1;
+    listeners.playing();
+    await sleep(180);
+    assert.equal(volume, 80);
+
+    state = 0;
+    position = 180;
+    listeners.ended();
+    assert.equal(ended(), 1);
+
+    // Repeat one sends the same id again. seekTo/playVideo run while the site still says ended.
+    deferPlay = true;
+    send({ do: 'load', id: 'repeatvid01', autoplay: true, fade: 0 });
+    await sleep(30);
+    assert.equal(ended(), 1, 'lingering state 0 during the restart is not reported as another end');
+
+    await sleep(500); // state turns playing at ~220ms; the watcher polls every 200ms
+    const stateMessages = sent.filter((m) => m.is === 'state' && m.id === 'repeatvid01');
+    assert.equal(stateMessages.at(-1)?.state, 'playing');
+    assert.equal(ended(), 1, 'the repeated song plays without duplicate ended events');
+  } finally {
+    send({ do: 'stop', fade: 0 });
+    await sleep(150);
+  }
+});
+
 test('diagnostic export is a snapshot without song data and does not reset readings', () => {
   assert.equal(diag.report(), null);
   diag.toggle();

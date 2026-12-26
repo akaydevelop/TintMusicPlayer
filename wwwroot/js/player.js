@@ -182,7 +182,7 @@ async function playElsewhere(my, track, message, options) {
   Object.assign(track, { source: found.source, appleId: found.appleId, youtubeId: found.youtubeId, spotifyId: found.spotifyId, duration: found.duration || track.duration, movedFrom: from });
   if (!told.has(from)) {
     told.add(from);
-    toast(`${NAMES[from]} wouldn't play this song, so it is coming from ${NAMES[found.source]}. Others it won't play will do the same.`, { ms: 6000 });
+    toast(`${NAMES[from]} wouldn't play this song, so it is coming from ${NAMES[found.source]}. Others it won't play will do the same.`, { ms: 6000, icon: 'alert' });
   }
   start(state.index, { trigger: 'fallback' });
 }
@@ -587,7 +587,7 @@ let signedOutTold = false;
 function signedOut() {
   if (!signedOutTold) {
     signedOutTold = true;
-    toast("YouTube's player started an advert, so songs come through yt-dlp from now on, without adverts. With Premium, signing in to Google again in Settings brings the player back.", { ms: 9000 });
+    toast("YouTube's player started an advert, so songs come through yt-dlp from now on, without adverts. With Premium, signing in to Google again in Settings brings the player back.", { ms: 9000, icon: 'alert' });
   }
   youtube.init();
 }
