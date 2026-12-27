@@ -116,7 +116,8 @@ sealed class AppleToken
 /// </summary>
 sealed partial class WebPlayerToken
 {
-    static readonly string CacheFile = Path.Combine(Paths.Data, "webtoken.json");
+    static readonly string CacheFile = Path.Combine(Paths.Data, "webtoken.dat");
+    static readonly string LegacyCacheFile = Path.Combine(Paths.Data, "webtoken.json");
     static readonly HttpClient Http = CreateClient();
 
     readonly SemaphoreSlim _gate = new(1);
@@ -155,7 +156,7 @@ sealed partial class WebPlayerToken
                 var found = await Fetch();
                 if (found == null) return (null, "Tint couldn't find the web player's token. Apple may have changed their site.");
                 _saved = found;
-                try { File.WriteAllText(CacheFile, JsonSerializer.Serialize(found)); } catch { }
+                try { SaveCache(found); } catch { }
                 return (found.Token, null);
             }
             catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
@@ -171,8 +172,56 @@ sealed partial class WebPlayerToken
 
     static Saved? Load()
     {
-        try { return JsonSerializer.Deserialize<Saved>(File.ReadAllText(CacheFile)); }
-        catch { return null; }
+        try
+        {
+            string? json = null;
+            if (File.Exists(CacheFile))
+            {
+                var stored = File.ReadAllText(CacheFile, Encoding.UTF8).Trim();
+                if (stored.Length > 0)
+                {
+                    var migrated = SecretStore.Migrate(stored, out bool changed);
+                    if (changed && migrated != null) WriteRef(migrated);
+                    json = Settings.Unprotect(migrated);
+                }
+            }
+            else if (File.Exists(LegacyCacheFile))
+            {
+                // Old installs kept this token as plain JSON; move it into protected storage.
+                var legacy = File.ReadAllText(LegacyCacheFile, Encoding.UTF8);
+                if (!string.IsNullOrWhiteSpace(legacy))
+                {
+                    SaveCacheJson(legacy);
+                    json = legacy;
+                }
+                try { File.Delete(LegacyCacheFile); } catch { }
+            }
+            return string.IsNullOrWhiteSpace(json) ? null : JsonSerializer.Deserialize<Saved>(json);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    static void SaveCache(Saved found) => SaveCacheJson(JsonSerializer.Serialize(found));
+
+    static void SaveCacheJson(string json)
+    {
+        var old = File.Exists(CacheFile) ? (File.ReadAllText(CacheFile, Encoding.UTF8).Trim()) : null;
+        var next = Settings.Protect(json);
+        WriteRef(next);
+        if (!string.IsNullOrEmpty(old) && old != next) Settings.Forget(old);
+        try { if (File.Exists(LegacyCacheFile)) File.Delete(LegacyCacheFile); } catch { }
+    }
+
+    static void WriteRef(string stored)
+    {
+        var tmp = CacheFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        File.WriteAllText(tmp, stored, new UTF8Encoding(false));
+        Paths.Restrict(tmp);
+        File.Move(tmp, CacheFile, overwrite: true);
+        Paths.Restrict(CacheFile);
     }
 
     static async Task<Saved?> Fetch()

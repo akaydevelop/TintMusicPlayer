@@ -4020,6 +4020,8 @@ function settingsView({ scroller, params } = {}) {
         : 'Nothing kept yet.';
     const keep = [[7, '1 week'], [14, '2 weeks'], [30, '1 month'], [90, '3 months'], [365, '1 year'], [0, 'Never']];
     return setSec('data', 'Data & cache', 'database',
+      prefs.security?.store && setRow('Sign-in protection',
+        prefs.security.warning || `Using ${prefs.security.store}. Apple Music and Spotify secrets and YouTube cookies are protected at rest.`),
       setRow('Backup & restore',
         "Saved playlists, tags, play history and settings stay on this PC (sign-ins aren't included). Export to move to another PC.",
         h('div', { class: 'set-inline-actions' },
@@ -4216,6 +4218,7 @@ function settingsView({ scroller, params } = {}) {
     }));
 
     fill(mainEl,
+      prefs.security?.warning && h('p', { class: 'warn set-security-warning', role: 'status' }, prefs.security.warning),
       ...sections.map((s) => s.el),
       emptyMatch,
       h('p', { class: 'quiet about' }, `Tint${update.getStatus() ? ' ' + update.getStatus().current : ''}. Space plays and pauses, Ctrl+Right and Ctrl+Left change songs, Ctrl+F searches. Product names and logos are trademarks of their owners.`));

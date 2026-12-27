@@ -1364,6 +1364,7 @@ a.detail-by:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .panel-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 12px; }
 .warn { padding: 9px 12px; border-radius: 8px; background: var(--hover); border-left: 3px solid var(--accent); font-size: 13px; }
+.set-security-warning { margin: 0 0 14px; }
 
 .folders { border-radius: 10px; background: var(--hover); }
 .folders li { display: flex; align-items: center; gap: 10px; padding: 10px 14px; }

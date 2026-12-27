@@ -13,6 +13,7 @@ export const prefs = {
   youtube: false,
   youtubePlayer: 'page', // page | ytdlp
   spotify: { enabled: false, clientId: '', signedIn: false },
+  security: { store: '', warning: null },
   pauseFadeMs: 150,  // how long playing and pausing fade in and out
   shortSkip: true,
   crossfadeMs: 800,  // how long a skipped song fades into the next

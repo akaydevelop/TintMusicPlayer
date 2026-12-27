@@ -1,5 +1,3 @@
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace Tint;
@@ -83,6 +81,16 @@ sealed class Settings
             s = new Settings();
         }
 
+        SecretStore.Initialize();
+        bool migrated = false;
+        var next = SecretStore.Migrate(s.ApplePrivateKeyProtected, out bool changed);
+        if (changed) { s.ApplePrivateKeyProtected = next; migrated = true; }
+        next = SecretStore.Migrate(s.AppleRawTokenProtected, out changed);
+        if (changed) { s.AppleRawTokenProtected = next; migrated = true; }
+        next = SecretStore.Migrate(s.SpotifyRefreshTokenProtected, out changed);
+        if (changed) { s.SpotifyRefreshTokenProtected = next; migrated = true; }
+        if (migrated) s.Save();
+
         if (!s.FoldersInitialized)
         {
             var music = Environment.GetFolderPath(Environment.SpecialFolder.MyMusic);
@@ -129,39 +137,16 @@ sealed class Settings
         }
     }
 
-    // Kept stored values readable as what they are: "plain:" marks one that only file permissions guard.
-    const string Plain = "plain:";
-
     /// <summary>
-    /// On Windows, encrypted for the current Windows user (DPAPI). Linux has nothing built in to match
-    /// it, so there the value is only encoded, and guarded by Tint's data folder being readable by
-    /// its owner alone (see Paths).
+    /// Windows: encrypted for the current Windows user (DPAPI). Linux: the desktop's Secret
+    /// Service keyring when available, else an owner-only encrypted fallback file (see
+    /// <see cref="SecretStore"/>). Stored references are safe to keep in settings.json.
     /// </summary>
-    public static string Protect(string plain)
-    {
-#if WINDOWS
-        return Convert.ToBase64String(ProtectedData.Protect(Encoding.UTF8.GetBytes(plain), null, DataProtectionScope.CurrentUser));
-#else
-        return Plain + Convert.ToBase64String(Encoding.UTF8.GetBytes(plain));
-#endif
-    }
+    public static string Protect(string plain) => SecretStore.Protect(plain);
 
-    public static string? Unprotect(string? stored)
-    {
-        if (string.IsNullOrEmpty(stored)) return null;
-        try
-        {
-            if (stored.StartsWith(Plain, StringComparison.Ordinal))
-                return Encoding.UTF8.GetString(Convert.FromBase64String(stored[Plain.Length..]));
-#if WINDOWS
-            return Encoding.UTF8.GetString(ProtectedData.Unprotect(Convert.FromBase64String(stored), null, DataProtectionScope.CurrentUser));
-#else
-            return null;
-#endif
-        }
-        catch
-        {
-            return null;
-        }
-    }
+    // Old installs stored "plain:" + base64 on Linux; still read, and Settings.Load migrates it.
+    public static string? Unprotect(string? stored) => SecretStore.Unprotect(stored);
+
+    /// <summary>Removes the secret behind a stored reference (keyring item or fallback entry).</summary>
+    public static void Forget(string? stored) => SecretStore.Forget(stored);
 }

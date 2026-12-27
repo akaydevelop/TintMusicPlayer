@@ -18,12 +18,24 @@ static class Paths
     /// </summary>
     static string Private(string folder)
     {
-        if (!OperatingSystem.IsWindows())
-        {
-            try { File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
-            catch { /* a folder Tint doesn't own (TINT_DATA): leave it be */ }
-        }
+        RestrictFolder(folder);
         return folder;
+    }
+
+    /// <summary>On Linux, makes a folder readable and writable by its owner alone.</summary>
+    public static void RestrictFolder(string folder)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try { File.SetUnixFileMode(folder, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute); }
+        catch { /* a folder Tint doesn't own (TINT_DATA): leave it be */ }
+    }
+
+    /// <summary>On Linux, makes a file readable and writable by its owner alone (0600).</summary>
+    public static void Restrict(string file)
+    {
+        if (OperatingSystem.IsWindows()) return;
+        try { File.SetUnixFileMode(file, UnixFileMode.UserRead | UnixFileMode.UserWrite); }
+        catch { }
     }
 
     public static readonly string Art = Directory.CreateDirectory(Path.Combine(Data, "art")).FullName;

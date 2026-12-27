@@ -40,7 +40,10 @@ sealed partial class YouTube : IDisposable
     static readonly string ReleaseFile = OperatingSystem.IsWindows() ? "yt-dlp.exe"
         : System.Runtime.InteropServices.RuntimeInformation.OSArchitecture == System.Runtime.InteropServices.Architecture.Arm64 ? "yt-dlp_linux_aarch64"
         : "yt-dlp_linux";
-    static readonly string CookieFile = Path.Combine(Folder, "cookies.txt");
+    // Old installs kept the sign-in in cookies.txt as plain text; migrate it on first use.
+    static readonly string LegacyCookieFile = Path.Combine(Folder, "cookies.txt");
+    // Only a protected reference (DPAPI ciphertext, keyring item or fallback entry) lives here.
+    static readonly string CookieStoreFile = Path.Combine(Folder, "cookies.dat");
 
     readonly object _streamLock = new();
     readonly Dictionary<string, CancellationTokenSource> _waiting = new();
@@ -49,6 +52,32 @@ sealed partial class YouTube : IDisposable
     readonly YouTubeTokens _tokens = new(Http, Folder);
     // yt-dlp writes the cookie file back when it finishes, so signed-in fetches take turns.
     readonly SemaphoreSlim _cookieGate = new(1);
+    readonly object _cookieLock = new();
+    string? _cookieText;
+    string? _cookieRef;
+    bool _cookieLoaded;
+
+    public YouTube() => CleanupStaleCookieTemps();
+
+    static void EnsureFolder()
+    {
+        Directory.CreateDirectory(Folder);
+        Paths.RestrictFolder(Folder);
+    }
+
+    /// <summary>Temporary plaintext cookie files only exist during a yt-dlp call; clear any left by a crash.</summary>
+    static void CleanupStaleCookieTemps()
+    {
+        try
+        {
+            if (!Directory.Exists(Folder)) return;
+            foreach (var file in Directory.EnumerateFiles(Folder, "cookies.tmp.*"))
+            {
+                try { File.Delete(file); } catch { }
+            }
+        }
+        catch { }
+    }
 
     [GeneratedRegex("^[A-Za-z0-9_-]{11}$")]
     private static partial Regex VideoId();
@@ -109,11 +138,13 @@ sealed partial class YouTube : IDisposable
 
     // ---- the Google sign-in ---------------------------------------------------------------------
 
-    public bool SignedIn => File.Exists(CookieFile);
+    public bool SignedIn => !string.IsNullOrWhiteSpace(CookieText());
 
     /// <summary>
     /// Keeps a Google sign-in for yt-dlp, in the cookie-file format it reads. Only YouTube's own
     /// cookies are passed in and kept, so the file is no use for the rest of the Google account.
+    /// The text is kept protected at rest and only written to a restricted temporary file while
+    /// yt-dlp is asking for a song.
     /// </summary>
     public void SaveCookies(IEnumerable<(string Domain, string Path, bool Secure, bool HttpOnly, long Expires, string Name, string Value)> cookies)
     {
@@ -128,17 +159,100 @@ sealed partial class YouTube : IDisposable
                 .Append(c.Name).Append('\t')
                 .Append(c.Value).Append('\n');
         }
-        Directory.CreateDirectory(Folder);
-        File.WriteAllText(CookieFile, text.ToString(), new UTF8Encoding(false));
+        lock (_cookieLock)
+        {
+            StoreCookieTextLocked(text.ToString());
+        }
         _streams.Clear();
         _aliveAt = default;
     }
 
     public void ForgetCookies()
     {
-        try { File.Delete(CookieFile); } catch { }
+        lock (_cookieLock)
+        {
+            var oldRef = _cookieRef ?? ReadCookieRefLocked();
+            if (oldRef != null) Settings.Forget(oldRef);
+            _cookieRef = null;
+            _cookieText = null;
+            _cookieLoaded = true;
+            try { File.Delete(CookieStoreFile); } catch { }
+            try { File.Delete(LegacyCookieFile); } catch { }
+        }
         _streams.Clear();
         _aliveAt = default;
+    }
+
+    static string? ReadCookieRefLocked()
+    {
+        try { return File.Exists(CookieStoreFile) ? File.ReadAllText(CookieStoreFile, Encoding.UTF8).Trim() : null; }
+        catch { return null; }
+    }
+
+    static void WriteCookieRefLocked(string stored)
+    {
+        EnsureFolder();
+        var tmp = CookieStoreFile + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        File.WriteAllText(tmp, stored, new UTF8Encoding(false));
+        Paths.Restrict(tmp);
+        File.Move(tmp, CookieStoreFile, overwrite: true);
+        Paths.Restrict(CookieStoreFile);
+    }
+
+    void StoreCookieTextLocked(string text)
+    {
+        EnsureFolder();
+        var oldRef = _cookieRef ?? ReadCookieRefLocked();
+        var nextRef = Settings.Protect(text);
+        WriteCookieRefLocked(nextRef);
+        _cookieRef = nextRef;
+        _cookieText = text;
+        _cookieLoaded = true;
+        if (oldRef != null && oldRef != nextRef) Settings.Forget(oldRef);
+        try { if (File.Exists(LegacyCookieFile)) File.Delete(LegacyCookieFile); } catch { }
+    }
+
+    string? LoadCookieTextLocked()
+    {
+        var stored = ReadCookieRefLocked();
+        if (string.IsNullOrEmpty(stored))
+        {
+            // Settings from older versions: plaintext cookies.txt. Move it into protected storage.
+            if (File.Exists(LegacyCookieFile))
+            {
+                string? legacy = null;
+                try { legacy = File.ReadAllText(LegacyCookieFile, Encoding.UTF8); } catch { }
+                if (!string.IsNullOrWhiteSpace(legacy))
+                {
+                    _cookieRef = null;
+                    StoreCookieTextLocked(legacy);
+                    return _cookieText;
+                }
+                try { File.Delete(LegacyCookieFile); } catch { }
+            }
+            return null;
+        }
+        _cookieRef = stored;
+        var migrated = SecretStore.Migrate(stored, out bool changed);
+        if (changed && migrated != null)
+        {
+            try { WriteCookieRefLocked(migrated); _cookieRef = migrated; } catch { migrated = stored; }
+        }
+        var text = Settings.Unprotect(migrated);
+        return string.IsNullOrWhiteSpace(text) ? null : text;
+    }
+
+    string? CookieText()
+    {
+        lock (_cookieLock)
+        {
+            if (!_cookieLoaded)
+            {
+                _cookieLoaded = true;
+                _cookieText = LoadCookieTextLocked();
+            }
+            return _cookieText;
+        }
     }
 
     bool? _alive;
@@ -318,40 +432,95 @@ sealed partial class YouTube : IDisposable
         }
     }
 
+    static async Task WriteTempCookie(string path, string text)
+    {
+        var bytes = Encoding.UTF8.GetBytes(text);
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.Read };
+        if (!OperatingSystem.IsWindows()) options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        await using (var file = new FileStream(path, options)) await file.WriteAsync(bytes);
+        Paths.Restrict(path);
+    }
+
     async Task<YouTubeStream> Fetch(string id, CancellationTokenSource pending)
     {
         var tool = Tool() ?? throw new InvalidOperationException("YouTube songs need yt-dlp. Settings, under YouTube Music, can fetch it.");
-        // "bestaudio" is the highest bitrate on offer, and Opus over AAC when they tie.
-        var arguments = new List<string> { "--no-playlist", "--no-warnings", "-f", "bestaudio", "--print", "%(format_id)s\t%(acodec)s\t%(abr)s\t%(url)s" };
-
         bool signedIn = SignedIn;
-        if (signedIn)
-        {
-            // Premium's audio is only offered to the YouTube Music site's player ("web_music"). The
-            // usual players stay in the list so a song still plays if that one is turned away.
-            arguments.AddRange(["--cookies", CookieFile, "--extractor-args", "youtube:player_client=web_music,default"]);
-            // Plug-ins are only looked for next to Tint's own yt-dlp.
-            if (tool == OwnTool && await _tokens.Address(Deno()) is { } helper)
-                arguments.AddRange(["--extractor-args", "youtubepot-bgutilhttp:base_url=" + helper]);
-        }
-        arguments.AddRange(["--", (signedIn ? "https://music.youtube.com/watch?v=" : "https://www.youtube.com/watch?v=") + id]);
-
+        bool held = false;
+        string? temp = null;
         int code;
         string output, errors;
-        if (signedIn) await _cookieGate.WaitAsync(pending.Token);
         try
         {
+            if (signedIn)
+            {
+                await _cookieGate.WaitAsync(pending.Token);
+                held = true;
+            }
             lock (_streamLock)
             {
                 pending.Token.ThrowIfCancellationRequested();
                 if (_waiting.GetValueOrDefault(id) == pending) _waiting.Remove(id);
             }
-            if (signedIn) await FreshCookies();
+
+            // "bestaudio" is the highest bitrate on offer, and Opus over AAC when they tie.
+            var arguments = new List<string> { "--no-playlist", "--no-warnings", "-f", "bestaudio", "--print", "%(format_id)s\t%(acodec)s\t%(abr)s\t%(url)s" };
+            string? currentCookies = null;
+            if (signedIn)
+            {
+                await FreshCookies();
+                currentCookies = CookieText();
+                if (string.IsNullOrWhiteSpace(currentCookies))
+                {
+                    signedIn = false;
+                    currentCookies = null;
+                }
+                else
+                {
+                    // Premium's audio is only offered to the YouTube Music site's player ("web_music"). The
+                    // usual players stay in the list so a song still plays if that one is turned away.
+                    EnsureFolder();
+                    temp = Path.Combine(Folder, "cookies.tmp." + Guid.NewGuid().ToString("N") + ".txt");
+                    await WriteTempCookie(temp, currentCookies);
+                    arguments.AddRange(["--cookies", temp, "--extractor-args", "youtube:player_client=web_music,default"]);
+                }
+            }
+            if (signedIn)
+            {
+                // Plug-ins are only looked for next to Tint's own yt-dlp.
+                if (tool == OwnTool && await _tokens.Address(Deno()) is { } helper)
+                    arguments.AddRange(["--extractor-args", "youtubepot-bgutilhttp:base_url=" + helper]);
+            }
+            arguments.AddRange(["--", (signedIn ? "https://music.youtube.com/watch?v=" : "https://www.youtube.com/watch?v=") + id]);
+
             (code, output, errors) = await Run(tool, TimeSpan.FromSeconds(signedIn ? 90 : 60), arguments.ToArray());
+
+            if (temp != null && currentCookies != null)
+            {
+                try
+                {
+                    if (File.Exists(temp))
+                    {
+                        var updated = await File.ReadAllTextAsync(temp, Encoding.UTF8);
+                        // yt-dlp rewrites the cookie file as the session renews; keep its update protected.
+                        if (!string.IsNullOrWhiteSpace(updated) && !string.Equals(updated, currentCookies, StringComparison.Ordinal))
+                        {
+                            lock (_cookieLock)
+                            {
+                                if (string.Equals(_cookieText, currentCookies, StringComparison.Ordinal)) StoreCookieTextLocked(updated);
+                            }
+                        }
+                    }
+                }
+                catch { }
+            }
         }
         finally
         {
-            if (signedIn) _cookieGate.Release();
+            if (temp != null)
+            {
+                try { File.Delete(temp); } catch { }
+            }
+            if (held) _cookieGate.Release();
         }
 
         var parts = output.Trim().Split('\t');
@@ -601,12 +770,13 @@ sealed partial class YouTube : IDisposable
     }
 
     /// <summary>The sign-in as yt-dlp keeps it (it rewrites the file as cookies are renewed), or null when signed out.</summary>
-    static Dictionary<string, string>? Cookies()
+    Dictionary<string, string>? Cookies()
     {
         try
         {
-            using var file = new FileStream(CookieFile, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
-            using var reader = new StreamReader(file, Encoding.UTF8);
+            var text = CookieText();
+            if (string.IsNullOrEmpty(text)) return null;
+            using var reader = new StringReader(text);
             var cookies = new Dictionary<string, string>();
             while (reader.ReadLine() is { } line)
             {
@@ -617,7 +787,7 @@ sealed partial class YouTube : IDisposable
             }
             return cookies.Count > 0 ? cookies : null;
         }
-        catch (IOException)
+        catch
         {
             return null;
         }

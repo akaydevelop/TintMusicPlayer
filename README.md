@@ -41,8 +41,14 @@ Chromium alone Apple Music plays only previews. The media keys and the desktop's
 zenity or kdialog when either is installed. Discord's desktop app, including the Flatpak and Snap
 packages, is found the same way as on Windows.
 
-On Linux the Apple Music key and token Tint keeps are not encrypted (there is nothing built in to
-match Windows' per-user encryption); `~/.local/share/Tint` is made readable by its owner alone.
+On Linux Tint keeps sign-ins (the Apple Music key and token, the Spotify refresh token and
+YouTube's cookies) in the desktop's keyring through libsecret's `secret-tool` (from the
+`libsecret-tools` package) when a Secret Service keyring is available. Without one, it falls back
+to owner-only files (0600) in `~/.local/share/Tint`, encrypted with a local key, and Settings and
+stderr say so. Older `plain:` values in `settings.json` move to the protected store on the next
+start without signing in again. Tint's browser profile stays in the browser's own cookie store
+(protected by the desktop keyring when present); the temporary Google sign-in profile uses basic
+storage only while its window is open and is deleted straight after.
 
 ### Updates
 
@@ -96,7 +102,7 @@ normal Apple Account, and streaming and DRM are handled by Apple's own code.
   this, and it can break whenever Apple changes their site.
 - **Your own MusicKit key.** Members of the Apple Developer Program enter their Team ID and Key ID
   and choose the `.p8` file. Tint signs tokens itself; the key is stored encrypted for your
-  Windows account. This is the route Apple intends.
+  Windows account (or in the system keyring or protected fallback on Linux). This is the route Apple intends.
 
 ## YouTube Music
 
@@ -148,9 +154,14 @@ program is asking. A Premium account's better audio (about 256 kbps) takes two m
 set up in Settings:
 
 - **A Google sign-in.** Tint opens Google's sign-in in a window of its own, then keeps YouTube's
-  cookies from it in `%LOCALAPPDATA%\Tint\youtube\cookies.txt` for yt-dlp to use (`--cookies`).
-  That file is a working sign-in to YouTube, stored as plain text; signing out deletes it. yt-dlp's
-  makers warn that YouTube can restrict an account used this way.
+  cookies from it protected in its data folder (`youtube/cookies.dat`): encrypted with Windows'
+  DPAPI on Windows, or kept in the system keyring / an owner-only encrypted fallback file on
+  Linux (see "On Linux"). When yt-dlp fetches a song, Tint writes the cookies into a restricted
+  temporary file, passes it with `--cookies`, reads back any renewal, and deletes it as soon as
+  yt-dlp finishes, so the cookies never sit in plain text in the data folder. An older plain
+  `youtube/cookies.txt` is moved into protected storage on the next start. Signing out deletes
+  the protected copy too. yt-dlp's makers warn that YouTube can restrict an account used this
+  way.
 - **A token helper.** The YouTube Music player has to show a "proof of origin" token.
   [bgutil-ytdlp-pot-provider](https://github.com/Brainicism/bgutil-ytdlp-pot-provider), which
   yt-dlp's guide recommends, makes them: a plug-in for yt-dlp and a small server run by Deno
@@ -323,7 +334,9 @@ throwaway key made for each session.
   pages; `youtube.js` reads YouTube Music's answers; `collection.js` keeps saved playlists, pins
   and tags.
 - App data lives in `%LOCALAPPDATA%\Tint` on Windows and `~/.local/share/Tint` on Linux (settings,
-  library cache, saved playlists, page copies, cover thumbnails, browser profile). `TINT_DATA` points it elsewhere, for trying a
+  library cache, saved playlists, page copies, cover thumbnails, browser profile). Sign-ins, keys
+  and YouTube cookies are kept protected there or in the system keyring (see "On Linux" and
+  "YouTube Music"). `TINT_DATA` points it elsewhere, for trying a
   build out without touching the settings of the copy in daily use.
 
 ## Working on it

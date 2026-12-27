@@ -149,7 +149,9 @@ sealed partial class Spotify
                 _userName = null;
                 _premium = null;
                 _lastError = null;
+                var previousRefresh = _settings.SpotifyRefreshTokenProtected;
                 _settings.SpotifyRefreshTokenProtected = Settings.Protect(refresh);
+                Settings.Forget(previousRefresh);
                 _settings.SpotifyEnabled = true;
                 _settings.Save();
             }
@@ -198,6 +200,7 @@ sealed partial class Spotify
                 if (err == "invalid_grant")
                 {
                     _accessToken = null;
+                    Settings.Forget(_settings.SpotifyRefreshTokenProtected);
                     _settings.SpotifyRefreshTokenProtected = null;
                     _settings.Save();
                     _lastError = "Spotify session expired. Sign in again in Settings.";
@@ -219,7 +222,9 @@ sealed partial class Spotify
             _lastError = null;
             if (!string.IsNullOrEmpty(nextRefresh))
             {
+                var previousRefresh = _settings.SpotifyRefreshTokenProtected;
                 _settings.SpotifyRefreshTokenProtected = Settings.Protect(nextRefresh);
+                Settings.Forget(previousRefresh);
                 _settings.Save();
             }
             return (_accessToken, null);
@@ -292,6 +297,7 @@ sealed partial class Spotify
         _userId = null;
         _premium = null;
         _lastError = null;
+        Settings.Forget(_settings.SpotifyRefreshTokenProtected);
         _settings.SpotifyRefreshTokenProtected = null;
         _settings.Save();
     }

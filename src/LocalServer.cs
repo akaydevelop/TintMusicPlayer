@@ -909,6 +909,11 @@ sealed class LocalServer : IDisposable
         cacheKeepDays = _settings.CacheKeepDays,
         mainService = _settings.MainService,
         welcomed = _settings.WelcomeDone,
+        security = new
+        {
+            store = SecretStore.StoreLabel,
+            warning = SecretStore.Warning,
+        },
         apple = new
         {
             enabled = _settings.AppleEnabled,
@@ -1025,12 +1030,16 @@ sealed class LocalServer : IDisposable
         if (o["appleToken"] is JsonValue token)
         {
             var value = token.GetValue<string>().Trim();
+            var old = _settings.AppleRawTokenProtected;
             _settings.AppleRawTokenProtected = value.Length == 0 ? null : Settings.Protect(value);
+            Settings.Forget(old);
         }
         if (o["appleUseWeb"] is JsonValue useWeb) _settings.AppleUseWebToken = useWeb.GetValue<bool>();
         if (o["forgetApple"] is JsonValue forget && forget.GetValue<bool>())
         {
             _settings.AppleTeamId = _settings.AppleKeyId = null;
+            Settings.Forget(_settings.ApplePrivateKeyProtected);
+            Settings.Forget(_settings.AppleRawTokenProtected);
             _settings.ApplePrivateKeyProtected = _settings.AppleRawTokenProtected = null;
             _settings.AppleUseWebToken = false;
             _settings.AppleEnabled = true;
@@ -1066,7 +1075,9 @@ sealed class LocalServer : IDisposable
             if (info.Length > 16 * 1024) throw new InvalidDataException("That file is too large to be a MusicKit key.");
             var pem = File.ReadAllText(file);
             AppleToken.Validate(pem);
+            var previous = _settings.ApplePrivateKeyProtected;
             _settings.ApplePrivateKeyProtected = Settings.Protect(pem);
+            Settings.Forget(previous);
 
             // Apple names the download AuthKey_<KeyID>.p8, so the Key ID can usually be filled in for free.
             string? keyId = null;
