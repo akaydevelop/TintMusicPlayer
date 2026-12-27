@@ -28,6 +28,13 @@ if [ "${1:-}" = "--uninstall" ]; then
     exec sh "$here/uninstall.sh" "$@"
 fi
 
+# Files of a running program can go, but replacing its install folder while it runs would break it
+# (same check as uninstall.sh).
+if command -v pgrep >/dev/null 2>&1 && pgrep -f "$app/Tint" >/dev/null 2>&1; then
+    echo "Tint is running. Close it first, then run install.sh again." >&2
+    exit 1
+fi
+
 if [ -x "$here/Tint" ]; then
     echo "Installing Tint..."
     rm -rf "$app"
