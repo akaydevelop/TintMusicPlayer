@@ -145,6 +145,65 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+      - name: Build Linux x86_64 AppImage (lightweight, no bundled Chromium)
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+          APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+          APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+        run: |
+          set -euo pipefail
+          # Lightweight AppImage: only Tint (self-contained .NET) and wwwroot. It uses the host's
+          # Chrome-family browser via Browser.Find(); no browser is embedded and no package setup runs.
+          rm -rf AppDir appimage
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications \
+            AppDir/usr/share/icons/hicolor/256x256/apps appimage
+          # wwwroot stays next to the binary so Paths.WebRoot (AppContext.BaseDirectory/wwwroot) works.
+          cp -a staging/Tint staging/wwwroot AppDir/usr/bin/
+          chmod +x AppDir/usr/bin/Tint
+          cp assets/tint.png AppDir/tint.png
+          cp assets/tint.png AppDir/usr/share/icons/hicolor/256x256/apps/tint.png
+
+          cat > AppDir/AppRun <<'APPRUN'
+          #!/bin/sh
+          set -eu
+          here=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+          export APPDIR="${APPDIR:-$here}"
+          exec "$APPDIR/usr/bin/Tint" "$@"
+          APPRUN
+          chmod +x AppDir/AppRun
+
+          cat > AppDir/tint.desktop <<'DESKTOP'
+          [Desktop Entry]
+          Type=Application
+          Name=Tint
+          GenericName=Music Player
+          Comment=A small music player for Windows and Linux
+          Exec=Tint
+          Icon=tint
+          Terminal=false
+          Categories=AudioVideo;Audio;Music;
+          StartupWMClass=Tint
+          DESKTOP
+          cp AppDir/tint.desktop AppDir/usr/share/applications/tint.desktop
+
+          # Official appimagetool pinned by release tag + SHA-256. --appimage-extract-and-run avoids FUSE.
+          tool="$RUNNER_TEMP/appimagetool-x86_64.AppImage"
+          curl -fsSL --retry 3 --retry-delay 2 -o "$tool" "$APPIMAGETOOL_URL"
+          echo "${APPIMAGETOOL_SHA256}  $tool" | sha256sum -c -
+          chmod +x "$tool"
+          ARCH=x86_64 "$tool" --appimage-extract-and-run -n AppDir "appimage/Tint-${VERSION}-x86_64.AppImage"
+          chmod +x "appimage/Tint-${VERSION}-x86_64.AppImage"
+          test -s "appimage/Tint-${VERSION}-x86_64.AppImage"
+          ls -lh "appimage/Tint-${VERSION}-x86_64.AppImage"
+
+      - name: Upload Linux x86_64 AppImage artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tint-${{ steps.version.outputs.version }}-x86_64.AppImage
+          path: appimage/Tint-${{ steps.version.outputs.version }}-x86_64.AppImage
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Package and publish GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
@@ -175,6 +234,12 @@ jobs:
           name: Tint-${{ steps.version.outputs.version }}-linux-x64
           path: pkg/Tint-${{ steps.version.outputs.version }}-linux-x64
 
+      - name: Download Linux x86_64 AppImage artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Tint-${{ steps.version.outputs.version }}-x86_64.AppImage
+          path: pkg
+
       - name: Assemble packages and checksums
         env:
           VERSION: ${{ steps.version.outputs.version }}
@@ -182,11 +247,13 @@ jobs:
           set -euo pipefail
           win="pkg/Tint-${VERSION}-win-x64"
           lin="pkg/Tint-${VERSION}-linux-x64"
+          appimage="pkg/Tint-${VERSION}-x86_64.AppImage"
           test -f "$win/Tint.exe"
           test -f "$win/WebView2Loader.dll"
           test -f "$win/wwwroot/index.html"
           test -f "$lin/Tint"
           test -f "$lin/wwwroot/index.html"
+          test -s "$appimage"
 
           # Release layout matches the existing packages: one top-level folder per package,
           # and on Linux the installer scripts and icon sit next to Tint and wwwroot.
@@ -197,7 +264,9 @@ jobs:
           mkdir -p release-assets
           (cd pkg && python3 -m zipfile -c "../release-assets/Tint-${VERSION}-win-x64.zip" "Tint-${VERSION}-win-x64")
           tar -czf "release-assets/Tint-${VERSION}-linux-x64.tar.gz" -C pkg "Tint-${VERSION}-linux-x64"
-          (cd release-assets && sha256sum "Tint-${VERSION}-win-x64.zip" "Tint-${VERSION}-linux-x64.tar.gz" > SHA256SUMS)
+          cp "$appimage" "release-assets/Tint-${VERSION}-x86_64.AppImage"
+          chmod +x "release-assets/Tint-${VERSION}-x86_64.AppImage"
+          (cd release-assets && sha256sum "Tint-${VERSION}-win-x64.zip" "Tint-${VERSION}-linux-x64.tar.gz" "Tint-${VERSION}-x86_64.AppImage" > SHA256SUMS)
           ls -la release-assets
           cat release-assets/SHA256SUMS
 

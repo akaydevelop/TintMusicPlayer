@@ -41,6 +41,12 @@ work in any of them. `TINT_BROWSER` picks a browser when several are installed.
 A release download (`Tint-<version>-linux-x64.tar.gz`, or `-linux-arm64`) is already built and
 bundles .NET: unpack it and run its `install.sh`.
 
+A lightweight x86_64 AppImage is also released: download `Tint-<version>-x86_64.AppImage`, run
+`chmod +x Tint-<version>-x86_64.AppImage` and execute it; no `install.sh` is needed. It does not
+bundle Chromium: it uses the Chrome-family browser installed on the host (Chrome, Edge, Brave,
+Vivaldi or Chromium, or `TINT_BROWSER`), and shows a clear message if none is found. It never runs
+`sudo` or installs a browser.
+
 To remove Tint later, run `~/.local/opt/tint/uninstall.sh`, which `install.sh` leaves next to the
 program. It keeps the settings and library in `~/.local/share/Tint`; `--all` deletes those too,
 with the sign-ins.
