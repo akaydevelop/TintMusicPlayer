@@ -227,14 +227,20 @@ is also in the menu of every song.
 
 ## Artists
 
-An artist has one page, whether it is opened from Apple Music, YouTube Music, an album on this PC,
-the artist's name under the song playing, or "Go to artist" on a song. `artist.js` puts it
-together from both services: Apple Music gives the photo, the genre, the top songs, similar
-artists and the discography, with albums, EPs, singles, live albums and compilations apart (when
-Apple Music isn't set up, YouTube Music's shelves stand in); YouTube Music gives the "About" text
-and how many people listen. The artist is found on the other service by the same name or, for a
-name written another way there, by who sings the same top songs. Albums by the artist on this PC
-come first.
+An artist has one page, whether it is opened from Apple Music, YouTube Music, Spotify, an album
+on this PC, the artist's name under the song playing, or "Go to artist" on a song. `artist.js`
+puts it together from the main service selected in Settings (Apple Music, YouTube Music, Spotify
+or this PC): that service gives the photo, genre where it has one, top songs, discography and
+similar artists (with albums, EPs, singles, live albums and compilations apart on Apple Music,
+albums and singles on Spotify, and shelves on YouTube Music). When the main service cannot
+provide the artist — it is off, fails, does not find or verify them, or This PC has no local
+songs or albums by them — the page falls back to YouTube Music with a note saying so; it never
+falls back to Apple Music unless Apple Music is the main service, and YouTube Music's own
+failure shows a clear unavailable message. YouTube Music also gives the "About" text and how
+many people listen, and its shelves give similar artists when the main service has no similar
+endpoint (Spotify and This PC). The artist is found on another service by the same name or, for
+a name written another way there, by who sings the same top songs. Albums and songs by the
+artist on this PC come first.
 
 ## Lyrics
 

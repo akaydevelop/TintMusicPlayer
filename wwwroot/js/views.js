@@ -149,7 +149,7 @@ function emptyState(title, body, ...actions) {
 }
 
 const button = (text, onclick, kind = '') => h('button', { class: 'btn ' + kind, onclick }, text);
-const linkButton = (text, href, kind = '') => h('a', { class: 'btn ' + kind, href }, text);
+const linkButton = (text, href, kind = '') => h('button', { type: 'button', class: 'btn ' + kind, 'data-href': href, onclick: () => { location.hash = href; } }, text);
 
 function loading(text = 'Loading…') {
   return h('p', { class: 'quiet loading' }, text);
@@ -642,8 +642,14 @@ function card(item) {
     const r = e.currentTarget.getBoundingClientRect();
     tagPanel(r.left, r.bottom + 6, item.href);
   };
-  const el = h('a', {
-    class: 'card', href: item.href, title: item.title,
+  const open = () => { location.hash = item.href; };
+  const el = h('div', {
+    class: 'card', role: 'link', tabindex: 0, 'data-href': item.href, title: item.title,
+    onclick: (e) => { if (!e.target.closest('button')) open(); },
+    onkeydown: (e) => {
+      if (e.target !== el) return;
+      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    },
     oncontextmenu: (e) => {
       e.preventDefault();
       if (isPlaylist) playlistMenu(e.clientX, e.clientY, item);
@@ -1117,7 +1123,7 @@ function liftPlaylist(e, item, card) {
     } else {
       // Nowhere to go: it glides back to its card, settling as it lands.
       // The page may have been drawn again meanwhile, with a new card for the same playlist.
-      const home = art.isConnected ? art : document.querySelector(`.card[href="${CSS.escape(item.href)}"] .card-art`);
+      const home = art.isConnected ? art : document.querySelector(`.card[data-href="${CSS.escape(item.href)}"] .card-art`);
       const r = home?.getBoundingClientRect() || { left: grab.left, top: grab.top };
       ghost.animate([from, { translate: `${r.left}px ${r.top}px`, rotate: '0deg', scale: 1, opacity: home ? 1 : 0 }],
         { duration: 420, easing: 'cubic-bezier(0.22, 1.2, 0.36, 1)', fill: 'forwards' }).finished.then(done, done);
@@ -1948,7 +1954,7 @@ function detailHead({ art, artEl, kind, title, byline, bylineHref, facts, descri
     h('div', { class: 'detail-text' },
       h('p', { class: 'quiet' }, kind),
       h('h1', { class: title.length > 38 ? 'is-long' : '' }, title),
-      byline && (bylineHref ? h('a', { class: 'detail-by', href: bylineHref }, byline) : h('p', { class: 'detail-by' }, byline)),
+      byline && (bylineHref ? h('button', { type: 'button', class: 'detail-by', 'data-href': bylineHref, onclick: () => { location.hash = bylineHref; } }, byline) : h('p', { class: 'detail-by' }, byline)),
       facts && h('p', { class: 'quiet' }, facts),
       description && h('p', { class: 'detail-desc' }, description),
       save?.tagsEl,
@@ -2465,7 +2471,8 @@ function tintPlaylistView({ scroller, params }) {
  */
 function artistView(kind) {
   return ({ scroller, params }) => {
-    const ref = kind === 'a' ? { apple: params[0] } : kind === 'y' ? { youtube: params[0] } : kind === 's' ? { spotify: params[0] } : { name: params[0] };
+    const main = prefs.mainService || undefined;
+    const ref = kind === 'a' ? { apple: params[0], main } : kind === 'y' ? { youtube: params[0], main } : kind === 's' ? { spotify: params[0], main } : { name: params[0], main };
     if (youtube.isReady()) youtube.warm();
     return asyncView(() => kind === 'similar' ? similarProfile(params) : artistProfile(ref), (artist) => {
       const parts = [];
@@ -2473,20 +2480,23 @@ function artistView(kind) {
       const top = artist.songs.slice(0, 10);
       const mine = artist.local;
       const section = (title, ...body) => h('section', { class: 'shelf' }, h('h2', {}, title), body);
+      const sections = artist.sections.filter(([, items]) => items.length);
       const nodes = [
         artistHead(artist, top.length ? artist.songs : mine.songs),
         top.length ? section('Top songs', songList(top)) : null,
         mine.albums.length ? shelf('On this PC', mine.albums) : null,
         !top.length && mine.songs.length ? section(mine.albums.length ? 'Songs on this PC' : 'On this PC', songList(mine.songs)) : null,
-        ...artist.sections.filter(([, items]) => items.length)
-          .map(([title, items]) => shelf(title, items)),
+        ...sections.map(([title, items]) => shelf(title, items)),
         artist.similar.length ? shelf('Similar artists', artist.similar.map(similarCard)) : null,
       ].filter(Boolean);
-      if (nodes.length === 1) nodes.push(emptyState('Nothing by this artist yet', kind === 'l' || (kind === 'similar' && prefs.mainService === 'pc')
-        ? 'Nothing by this artist is on this PC any more.'
-        : 'No connected streaming service lists anything by this artist.'));
+      const hasContent = top.length || mine.albums.length || mine.songs.length || sections.length || artist.similar.length;
+      if (!hasContent) nodes.push(emptyState('Nothing by this artist yet', artist.note
+        || (kind === 'l' || (kind === 'similar' && prefs.mainService === 'pc')
+          ? 'Nothing by this artist is on this PC any more.'
+          : 'No connected streaming service lists anything by this artist.')));
       const from = [artist.from.apple && 'Apple Music', artist.from.spotify && 'Spotify', artist.from.youtube && 'YouTube Music'].filter(Boolean);
-      if (from.length) nodes.push(h('p', { class: 'quiet artist-from' }, `From ${from.join(', ')}.`));
+      const footer = [artist.note, from.length ? `From ${from.join(', ')}.` : null].filter(Boolean).join(' ');
+      if (hasContent && footer) nodes.push(h('p', { class: 'quiet artist-from' }, footer));
       return { parts, nodes };
     }, { needsApple: false });
   };
@@ -3706,7 +3716,10 @@ function settingsView({ scroller, params } = {}) {
   // ---- YouTube Music ----
 
   let fetching = false;
-  let working = null; // 'signin' | 'tokens' while one of those is under way
+  let working = null; // 'signin' | 'import' | 'session' | 'tokens' while one of those is under way
+  let sessionBrowser = 'auto'; // the browser menu's choice; changing it reads nothing
+  let browserChoices = null; // { browsers, default } once asked for (folders are looked at, no cookies)
+  let sessionNote = null; // { ok, text } the last cookies.txt / browser-session attempt said
   let ytdlpOpen = false;
 
   /** Runs one of the slower YouTube set-up steps, with its button showing that it is busy. */
@@ -3722,6 +3735,39 @@ function settingsView({ scroller, params } = {}) {
       working = null;
       draw();
     }
+  }
+
+  /** Signs in with a cookies.txt or the default browser's session; both only ever on a click. */
+  function sessionStep(name, run, doneText) {
+    return youtubeStep(name, async () => {
+      sessionNote = null;
+      const res = await run();
+      if (res.ok) {
+        sessionNote = { ok: true, text: doneText };
+        toast('Signed in to YouTube Music.', { icon: 'check' });
+      } else if (!res.cancelled) {
+        sessionNote = { ok: false, text: res.error || "Tint couldn't get a sign-in that way." };
+      }
+    });
+  }
+
+  const BROWSER_STATUS = { supported: 'Supported', 'needs-cookies': 'Needs cookies.txt', 'not-found': 'Not found' };
+
+  /** The "which browser" menu, with each browser's compatibility spelled out. */
+  function browserMenu() {
+    const found = browserChoices?.browsers || [];
+    const rank = { supported: 0, 'needs-cookies': 1, 'not-found': 2 };
+    const defaultName = found.find((b) => b.id === browserChoices?.default)?.name;
+    const options = [
+      ['auto', 'Default browser (auto)' + (defaultName ? ` — ${defaultName}` : '')],
+      ...found.map((b, i) => [b, i]).sort((a, b) => (rank[a[0].status] - rank[b[0].status]) || (a[1] - b[1]))
+        .map(([b]) => [b.id, `${b.name} — ${BROWSER_STATUS[b.status] || b.status}`, b.status === 'not-found']),
+    ];
+    if (!options.some(([id]) => id === sessionBrowser)) sessionBrowser = 'auto';
+    const menu = select('Browser to read the sign-in from', options, sessionBrowser, (id) => { sessionBrowser = id; draw(); });
+    if (working) menu.querySelector('button').disabled = true;
+    const chosen = found.find((b) => b.id === sessionBrowser);
+    return [menu, chosen && h('p', { class: 'quiet set-note' }, `${chosen.name}: ${chosen.note}.`)];
   }
 
   function youtubeSection() {
@@ -3752,6 +3798,12 @@ function settingsView({ scroller, params } = {}) {
       else if (status.signedIn) verdict = 'Signed in to Google. Your YouTube Music library shows under Albums, Songs and Playlists.';
       else if (status.tokens) verdict = 'Token helper is ready; sign in for Premium audio.';
 
+      const needsSession = !(status.signedIn && !status.expired);
+      if (needsSession && !browserChoices) {
+        browserChoices = { browsers: [], default: null }; // asked once; the menu fills in when the answer lands
+        youtube.browserChoices().then((r) => { browserChoices = r; draw(); }).catch(() => {});
+      }
+
       rows.push(
         status.signedIn && !status.expired
           ? setRow('Google account', verdict, button('Sign out of Google', () => youtubeStep('signin', () => youtube.signOut())))
@@ -3767,6 +3819,22 @@ function settingsView({ scroller, params } = {}) {
                   if (!await youtube.signIn()) toast("Tint didn't get a sign-in. If Google refused to sign you in in that window, Tint needs another way to get it.", { ms: 9000, icon: 'alert' });
                 }),
               }, working === 'signin' ? 'Waiting…' : 'Sign in to Google')),
+            h('div', { class: 'panel-actions' },
+              h('button', {
+                class: 'btn', disabled: !!working,
+                title: 'Pick a cookies.txt (Netscape format) exported from a browser where you are signed in to YouTube.',
+                onclick: () => sessionStep('import', () => youtube.importCookies(),
+                  'Signed in from your cookies.txt. Delete that file now: anyone who has it is signed in as you.'),
+              }, working === 'import' ? 'Importing…' : 'Import cookies.txt…'),
+              h('button', {
+                class: 'btn', disabled: !!working,
+                title: "Reads the chosen browser's YouTube sign-in once, right now.",
+                onclick: () => sessionStep('session', () => youtube.useBrowserSession(sessionBrowser),
+                  "Signed in with your browser's session. Tint copied it once and doesn't touch that browser again."),
+              }, working === 'session' ? 'Reading…' : 'Use browser session')),
+            ...browserMenu(),
+            h('p', { class: 'quiet set-note' }, "Pick the browser, then click: only youtube.com and google.com cookies are taken, once. Nothing is read automatically or sent back to your browser. After a cookies.txt import, delete the file."),
+            sessionNote && h('p', { class: sessionNote.ok ? 'quiet set-note' : 'warn set-note', role: 'status' }, sessionNote.text),
             working === 'signin' && window.tintBrowserHost
               ? h('p', { class: 'quiet' }, 'Sign in in the window that opened. When YouTube Music shows there, close that window and Tint takes the sign-in from it.')
               : null,

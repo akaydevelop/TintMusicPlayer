@@ -108,6 +108,22 @@ export async function signIn() {
   return !!res.ok;
 }
 
+/** Takes a sign-in from outside (a cookies.txt, or the default browser once, on a click). The answer never carries a cookie. */
+async function adoptSession(path, body) {
+  const res = await post(path, body);
+  // The site's page still holds the old sign-in until it is loaded afresh.
+  if (res.ok) { reloadPage = true; clearLibrary({ forget: true }); }
+  await init();
+  return res;
+}
+
+export const importCookies = () => adoptSession('/api/youtube/import-cookies');
+/** `browser` is a menu id from browserChoices(), or 'auto' for the system's default browser. */
+export const useBrowserSession = (browser = 'auto') => adoptSession('/api/youtube/browser-session', { browser });
+
+/** The browsers the menu offers and whether Tint can read each here. Looks at folders only; no cookie is read. */
+export const browserChoices = () => get('/api/youtube/browsers');
+
 export async function signOut() {
   await post('/api/youtube/signout');
   clearLibrary({ forget: true });

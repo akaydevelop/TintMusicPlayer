@@ -85,12 +85,18 @@ input, textarea, select { font: inherit; color: inherit; }
   z-index: 60;
   top: 10px;
   left: 10px;
+  width: auto;
   padding: 8px 14px;
+  border: 0;
   border-radius: 8px;
   background: var(--accent);
   color: var(--on-accent);
+  font: inherit;
   font-weight: 600;
   font-size: 13.5px;
+  text-align: center;
+  cursor: pointer;
+  appearance: none;
   box-shadow: 0 10px 24px -10px rgb(0 0 0 / 0.6);
   transform: translateY(-200%);
 }
@@ -719,17 +725,24 @@ html.is-resizing-deck #browse { pointer-events: none; }
 
 /* Tabs that don't fit scroll sideways rather than being cut off. */
 #tabs { position: relative; display: flex; flex: 1; gap: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
-#tabs a {
+#tabs button {
   position: relative;
+  width: auto;
   padding: 8px 11px;
+  border: 0;
   border-radius: 6px;
+  background: none;
   color: var(--dim);
+  font: inherit;
   font-weight: 600;
+  text-align: center;
   white-space: nowrap;
+  cursor: pointer;
+  appearance: none;
   transition: color 0.2s var(--ease);
 }
-#tabs a:hover { color: var(--ink); }
-#tabs a[aria-current='page'] { color: var(--ink); }
+#tabs button:hover { color: var(--ink); }
+#tabs button[aria-current='page'] { color: var(--ink); }
 /* One underline for all the tabs, which glides to the chosen one and takes its width (main.js). */
 #tab-ink {
   position: absolute;
@@ -745,12 +758,12 @@ html.is-resizing-deck #browse { pointer-events: none; }
 }
 #tab-ink.is-on { opacity: 1; }
 #tab-ink.no-slide { transition: none; }
-#tabs a.tab-icon { display: inline-grid; place-items: center; padding: 6px 9px; }
-#tabs a.tab-icon svg { width: 21px; height: 21px; }
+#tabs button.tab-icon { display: inline-grid; place-items: center; padding: 6px 9px; }
+#tabs button.tab-icon svg { width: 21px; height: 21px; }
 /* On Home the house takes the cover's accent, like the underline beneath it. */
-#tabs a.tab-icon[aria-current='page'] { color: var(--accent); }
+#tabs button.tab-icon[aria-current='page'] { color: var(--accent); }
 /* Arriving home, the house settles smoothly without overshoot. */
-#tabs a.tab-icon[aria-current='page'] svg { animation: home-in 0.28s var(--ease); }
+#tabs button.tab-icon[aria-current='page'] svg { animation: home-in 0.28s var(--ease); }
 @keyframes home-in { from { scale: 0.88; opacity: 0.7; } }
 
 .search { position: relative; flex: 0 0 34px; width: 34px; height: 34px; min-width: 34px; transition: flex-basis 0.36s var(--ease), width 0.36s var(--ease), min-width 0.36s var(--ease); }
@@ -935,7 +948,7 @@ html.is-resizing-deck #browse { pointer-events: none; }
 
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(var(--card), 1fr)); gap: 26px 20px; }
 
-.card { display: block; min-width: 0; border-radius: 6px; content-visibility: auto; contain-intrinsic-size: auto 150px auto 204px; }
+.card { display: block; width: auto; min-width: 0; border: 0; border-radius: 6px; background: none; padding: 0; text-align: left; cursor: pointer; appearance: none; content-visibility: auto; contain-intrinsic-size: auto 150px auto 204px; }
 .card-art { position: relative; display: block; }
 @media (hover: hover) and (pointer: fine) {
   .card:hover .cover img { scale: 1.03; }
@@ -1109,13 +1122,14 @@ html.is-resizing-deck #browse { pointer-events: none; }
 }
 .detail-text h1.is-long { font-size: 30px; line-height: 1.12; }
 .detail-by { display: inline-block; font-size: 16px; font-weight: 600; color: var(--accent); }
-a.detail-by:hover { text-decoration: underline; text-underline-offset: 3px; }
+button.detail-by { width: auto; padding: 0; border: 0; background: none; font-family: inherit; text-align: left; cursor: pointer; appearance: none; }
+button.detail-by:hover { text-decoration: underline; text-underline-offset: 3px; }
 .detail-desc { max-width: 68ch; margin-top: 8px; color: var(--dim); font-size: 13px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .detail-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 18px; }
 .disc { margin-top: 22px; }
 
 /* An artist is shown in a circle, on its page and on cards. */
-.artist-head .detail-art .cover, .card[href*="#/artist/"] .cover { border-radius: 50%; }
+.artist-head .detail-art .cover, .card[data-href*="#/artist/"] .cover { border-radius: 50%; }
 .artist-about { cursor: pointer; white-space: pre-line; -webkit-line-clamp: 2; }
 .artist-more { margin-top: 4px; padding: 0; color: var(--ink); font-size: 12px; font-weight: 600; border-radius: 4px; }
 .artist-more:hover { text-decoration: underline; text-underline-offset: 3px; }
@@ -1994,7 +2008,7 @@ svg[data-ic] .p-plus, svg[data-ic] .p-one {
 .segmented button.is-picked svg[data-ic='terminal'] .p-arrow { animation: ic-arrow-r calc(0.42s * var(--ic-dur)) var(--ic-spring); }
 
 @media (hover: hover) and (pointer: fine) {
-  :is(.menu > button, .btn, .icon-btn, .play-btn, .tag-chip, .tag-add, #tabs a, .segmented button):hover svg[data-ic='play'] .p-tri { animation: ic-play-tri calc(0.42s * var(--ic-dur)) var(--ic-spring); }
+  :is(.menu > button, .btn, .icon-btn, .play-btn, .tag-chip, .tag-add, #tabs button, .segmented button):hover svg[data-ic='play'] .p-tri { animation: ic-play-tri calc(0.42s * var(--ic-dur)) var(--ic-spring); }
   :is(.menu > button, .btn, .icon-btn, .play-btn):hover svg[data-ic='pause'] .p-l { animation: ic-pause-l calc(0.42s * var(--ic-dur)) var(--ic-spring); }
   :is(.menu > button, .btn, .icon-btn, .play-btn):hover svg[data-ic='pause'] .p-r { animation: ic-pause-r calc(0.42s * var(--ic-dur)) var(--ic-spring); }
   :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='next'] .p-tri { animation: ic-next-tri calc(0.4s * var(--ic-dur)) var(--ic-spring); }
@@ -2025,14 +2039,14 @@ svg[data-ic] .p-plus, svg[data-ic] .p-one {
   :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='spotifyMono'] .p-w2 { animation: ic-sp-wave calc(0.46s * var(--ic-dur)) var(--ic-spring) 75ms; }
   :is(.menu > button, .btn, .icon-btn, .segmented button):hover svg[data-ic='spotifyMono'] .p-w3 { animation: ic-sp-wave calc(0.46s * var(--ic-dur)) var(--ic-spring) 150ms; }
 
-  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k1 { animation: ic-settings-k1 calc(0.58s * var(--ic-dur)) var(--ic-spring); }
-  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k2 { animation: ic-settings-k2 calc(0.58s * var(--ic-dur)) var(--ic-spring) 40ms; }
-  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k3 { animation: ic-settings-k3 calc(0.58s * var(--ic-dur)) var(--ic-spring) 80ms; }
-  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic^='home'] .p-body { animation: ic-home-roof calc(0.46s * var(--ic-dur)) var(--ic-spring); }
-  :is(#tabs a, .icon-btn, .btn, .menu > button):hover svg[data-ic='home'] .p-door { animation: ic-home-door calc(0.46s * var(--ic-dur)) var(--ic-spring); transform-origin: bottom; }
+  :is(#tabs button, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k1 { animation: ic-settings-k1 calc(0.58s * var(--ic-dur)) var(--ic-spring); }
+  :is(#tabs button, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k2 { animation: ic-settings-k2 calc(0.58s * var(--ic-dur)) var(--ic-spring) 40ms; }
+  :is(#tabs button, .icon-btn, .btn, .menu > button):hover svg[data-ic^='settings'] .p-k3 { animation: ic-settings-k3 calc(0.58s * var(--ic-dur)) var(--ic-spring) 80ms; }
+  :is(#tabs button, .icon-btn, .btn, .menu > button):hover svg[data-ic^='home'] .p-body { animation: ic-home-roof calc(0.46s * var(--ic-dur)) var(--ic-spring); }
+  :is(#tabs button, .icon-btn, .btn, .menu > button):hover svg[data-ic='home'] .p-door { animation: ic-home-door calc(0.46s * var(--ic-dur)) var(--ic-spring); transform-origin: bottom; }
   :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='search'] .p-lens,
   #bar .search:not(:focus-within):not(:has(input:not(:placeholder-shown))):hover svg[data-ic='search'] .p-lens { animation: ic-search-pan calc(0.58s * var(--ic-dur)) var(--ic-spring); transform-origin: 11px 11px; transform-box: view-box; }
-  :is(#tabs a, .menu > button, .btn, .icon-btn):hover svg[data-ic^='users'] .p-back { animation: ic-users-peek calc(0.48s * var(--ic-dur)) var(--ic-spring); }
+  :is(#tabs button, .menu > button, .btn, .icon-btn):hover svg[data-ic^='users'] .p-back { animation: ic-users-peek calc(0.48s * var(--ic-dur)) var(--ic-spring); }
   :is(.menu > button, .btn, .icon-btn):hover svg[data-ic='listMusic'] .p-note { animation: ic-list-music calc(0.46s * var(--ic-dur)) var(--ic-spring); }
 
   :is(.menu > button, .btn, .icon-btn):hover svg[data-ic^='heart'] .p-h { animation: ic-heart calc(0.58s * var(--ic-dur)) var(--ic-spring); }
@@ -2236,7 +2250,7 @@ svg[data-ic] .p-plus, svg[data-ic] .p-one {
 
 @container browse (max-width: 640px) {
   #bar { gap: 4px; padding: 0 12px 0 8px; }
-  #tabs a { padding: 8px 9px; }
+  #tabs button { padding: 8px 9px; }
   #b-back.is-gone { margin-right: -4px; }
   /* The search box stays compact on narrower panes when opened. */
   .search:focus-within, .search:has(input:not(:placeholder-shown)) { flex-basis: 200px; width: 200px; min-width: 140px; }

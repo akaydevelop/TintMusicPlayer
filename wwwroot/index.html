@@ -11,7 +11,7 @@
 </head>
 <body>
   <div id="backdrop" aria-hidden="true"></div>
-  <a class="skip-link" href="#scroller">Skip to library</a>
+  <button type="button" id="skip-link" class="skip-link">Skip to library</button>
   <div id="app">
     <div id="titlebar" hidden>
       <div class="tb-drag" id="tb-drag">
@@ -96,11 +96,11 @@
       <header id="bar">
         <button id="b-back" class="icon-btn" aria-label="Back" title="Back"></button>
         <nav id="tabs" aria-label="Library">
-          <a href="#/home" id="tab-start" class="tab-icon" aria-label="Home" title="Home"></a>
-          <a href="#/albums">Albums</a>
-          <a href="#/songs">Songs</a>
-          <a href="#/playlists">Playlists</a>
-          <a href="#/listen" id="tab-home" hidden>Listen now</a>
+          <button type="button" data-href="#/home" id="tab-start" class="tab-icon" aria-label="Home" title="Home"></button>
+          <button type="button" data-href="#/albums">Albums</button>
+          <button type="button" data-href="#/songs">Songs</button>
+          <button type="button" data-href="#/playlists">Playlists</button>
+          <button type="button" data-href="#/listen" id="tab-home" hidden>Listen now</button>
           <span id="tab-ink" aria-hidden="true"></span>
         </nav>
         <label class="search">
@@ -108,9 +108,9 @@
           <input id="q" type="search" placeholder="Search" autocomplete="off" spellcheck="false" aria-label="Search your music">
           <button type="button" id="search-close" class="search-close" aria-label="Close search" title="Close search"></button>
         </label>
-        <a href="#/together" id="b-together" class="icon-btn" aria-label="Music Together" title="Music Together"></a>
+        <button type="button" data-href="#/together" id="b-together" class="icon-btn" aria-label="Music Together" title="Music Together"></button>
         <button id="b-mini" class="icon-btn" aria-label="Mini player" title="Mini player"></button>
-        <a href="#/settings" id="b-settings" class="icon-btn" aria-label="Settings" title="Settings"></a>
+        <button type="button" data-href="#/settings" id="b-settings" class="icon-btn" aria-label="Settings" title="Settings"></button>
       </header>
       <div id="scroller" tabindex="-1">
         <div id="view"></div>

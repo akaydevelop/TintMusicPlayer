@@ -44,6 +44,7 @@ sealed class LocalServer : IDisposable
     public static string MimeFor(string path) => Mime.GetValueOrDefault(Path.GetExtension(path), "application/octet-stream");
 
     readonly IHost _host;
+    readonly SessionImporter _sessions;
     readonly Settings _settings;
     readonly Library _library;
     readonly AppleToken _token;
@@ -76,6 +77,7 @@ sealed class LocalServer : IDisposable
         _lyrics = new Lyrics(youtube);
         _spotify = new Spotify(settings);
         _host = host;
+        _sessions = new SessionImporter(host);
         _settings = settings;
         _library = library;
         _token = token;
@@ -607,6 +609,20 @@ sealed class LocalServer : IDisposable
 
             case "youtube/signin" when post:
                 await WriteJson(res, new { ok = await _host.YouTubeSignIn() });
+                return;
+
+            // A sign-in from outside, only ever on a click: the person picks a cookies.txt, or asks for the
+            // default browser's session once. Neither answer carries a cookie, only whether it worked.
+            case "youtube/import-cookies" when post:
+                await WriteJson(res, await _sessions.ImportFile());
+                return;
+
+            case "youtube/browsers":
+                await WriteJson(res, _sessions.Browsers());
+                return;
+
+            case "youtube/browser-session" when post:
+                await WriteJson(res, await _sessions.UseBrowserSession(body?["browser"]?.GetValue<string>()));
                 return;
 
             case "youtube/signout" when post:

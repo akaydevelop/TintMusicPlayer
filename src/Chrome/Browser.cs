@@ -61,6 +61,8 @@ static class Browser
     public static async Task<(Process Process, Cdp Cdp)> Start(string browser, string firstPage, Placement? placement, bool dev)
     {
         Directory.CreateDirectory(Paths.BrowserData);
+        // Turn off Chromium's translate offer in Tint's own profile before the browser reads it.
+        BrowserPreferences.DisableTranslate(Paths.BrowserData);
         var arguments = new List<string>
         {
             "--user-data-dir=" + Paths.BrowserData,

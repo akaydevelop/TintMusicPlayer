@@ -15,6 +15,15 @@ interface IHost
     /// <summary>Asks for a MusicKit private key file (.p8).</summary>
     Task<string?> PickKeyFile();
 
+    /// <summary>Asks for a cookies.txt file (Netscape format). Null when the person cancelled, or no picker could be shown.</summary>
+    Task<string?> PickCookieFile();
+
+    /// <summary>
+    /// Puts already-allowlisted YouTube/Google cookies into Tint's own browser profile, keeps them for
+    /// yt-dlp and reloads the hidden YouTube page. False when the browser doesn't end up signed in.
+    /// </summary>
+    Task<bool> ApplyYouTubeCookies(IReadOnlyList<SessionCookie> cookies);
+
     /// <summary>The page's colours, for a window frame and taskbar icon that can follow them.</summary>
     void TintChrome(Color background, Color text, Color accent, Color raise, Color deep, bool instant);
 

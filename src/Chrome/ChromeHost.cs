@@ -551,6 +551,31 @@ sealed class ChromeHost : IHost
         return set;
     }
 
+    /// <summary>
+    /// Sets cookies that came from a cookies.txt or another browser (already narrowed to YouTube and
+    /// Google by the caller) in Tint's profile, through the same path a sign-in uses, and keeps them for yt-dlp.
+    /// </summary>
+    public async Task<bool> ApplyYouTubeCookies(IReadOnlyList<SessionCookie> cookies)
+    {
+        foreach (var c in cookies)
+        {
+            if (!CookieAllowlist.Allowed(c.Domain)) continue;
+            var reported = new JsonObject
+            {
+                ["name"] = c.Name, ["value"] = c.Value, ["path"] = c.Path, ["domain"] = c.Domain,
+                ["secure"] = c.Secure, ["httpOnly"] = c.HttpOnly, ["session"] = c.Expires <= 0,
+            };
+            if (c.Expires > 0) reported["expires"] = (double)c.Expires;
+            // One at a time: the browser turns down a whole batch for one cookie it won't take.
+            try { await Cdp.Send("Storage.setCookies", new JsonObject { ["cookies"] = new JsonArray(CookieToSet(reported)) }); }
+            catch (CdpException) { }
+        }
+        if (!await SaveYouTubeCookies()) return false;
+        // An open YouTube Music page picks the sign-in up on a fresh load.
+        if (_youtubeSession != null) _ = OpenYouTubePage(again: true);
+        return true;
+    }
+
     /// <summary>Copies YouTube's cookies from the browser to yt-dlp's keeping. False when the browser isn't signed in.</summary>
     async Task<bool> SaveYouTubeCookies()
     {
@@ -798,6 +823,12 @@ sealed class ChromeHost : IHost
     {
         if (Dialogs.Available) return await Dialogs.PickFile("Choose your MusicKit private key", "MusicKit private key", "*.p8");
         return Expand(await Prompt("Type the full path of your MusicKit private key (.p8):", ""));
+    }
+
+    public async Task<string?> PickCookieFile()
+    {
+        if (Dialogs.Available) return await Dialogs.PickFile("Choose your cookies.txt", "Netscape cookies file", "*.txt");
+        return Expand(await Prompt("Type the full path of your cookies.txt:", ""));
     }
 
     async Task<string?> Prompt(string question, string suggestion)

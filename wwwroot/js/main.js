@@ -67,8 +67,8 @@ function show() {
   scroller.scrollTop = traversing ? scrollMemory.get(hash) || 0 : 0;
   traversing = false;
 
-  for (const tab of document.querySelectorAll('#tabs a')) {
-    if (tab.getAttribute('href') === '#/' + route.name) tab.setAttribute('aria-current', 'page');
+  for (const tab of document.querySelectorAll('#tabs button[data-href]')) {
+    if (tab.dataset.href === '#/' + route.name) tab.setAttribute('aria-current', 'page');
     else tab.removeAttribute('aria-current');
   }
   moveInk();
@@ -180,7 +180,7 @@ function initJamMenu() {
   const button = $('b-together');
   button.addEventListener('click', (e) => {
     const role = together.session.role;
-    if (role !== 'host' && role !== 'guest') return; // not in one: the page, to start or join
+    if (role !== 'host' && role !== 'guest') { location.hash = '#/together'; return; } // not in one: the page, to start or join
     e.preventDefault();
     // A click on the button while the menu is open closes it (the press already did).
     if (jamPanel || Date.now() - jamClosedAt < 300) return;
@@ -206,6 +206,11 @@ function initBar() {
 
   $('b-back').addEventListener('click', () => history.back());
   $('b-mini').addEventListener('click', () => post('/api/mini', { on: true }).catch(() => {}));
+  for (const tab of document.querySelectorAll('#tabs button[data-href]')) {
+    tab.addEventListener('click', () => { location.hash = tab.dataset.href; });
+  }
+  $('b-settings').addEventListener('click', () => { location.hash = '#/settings'; });
+  $('skip-link').addEventListener('click', () => { $('scroller').focus(); });
 
   const search = debounce(() => {
     const raw = searchBox.value.trim();
@@ -412,7 +417,7 @@ function drawAppleTabs() {
  */
 function moveInk() {
   const ink = $('tab-ink');
-  const tab = document.querySelector('#tabs a[aria-current="page"]');
+  const tab = document.querySelector('#tabs button[aria-current="page"]');
   if (!tab || tab.hidden) { ink.classList.remove('is-on'); return; }
   const wasOn = ink.classList.contains('is-on');
   if (!wasOn) ink.classList.add('no-slide');
@@ -454,7 +459,7 @@ document.addEventListener('keydown', (e) => {
   if (e.altKey && e.key === 'ArrowRight') { e.preventDefault(); history.forward(); return; }
   if (typing) return;
 
-  if (e.key === ' ' && tag !== 'BUTTON' && tag !== 'A' && tag !== 'SUMMARY') {
+  if (e.key === ' ' && !e.defaultPrevented && tag !== 'BUTTON' && tag !== 'A' && tag !== 'SUMMARY') {
     e.preventDefault();
     player.toggle();
   } else if (e.ctrlKey && e.key === 'ArrowRight') {

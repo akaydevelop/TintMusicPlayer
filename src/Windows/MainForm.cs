@@ -404,6 +404,8 @@ sealed class MainForm : Form, IHost
     void IHost.SetMini(bool on) => OnUi(() => SetMini(on));
     Task<bool> IHost.YouTubeSignIn() => OnUi(YouTubeSignIn);
     Task IHost.YouTubeSignOut() => OnUi(YouTubeSignOut);
+    Task<string?> IHost.PickCookieFile() => Task.FromResult(OnUi(PickCookieFile));
+    Task<bool> IHost.ApplyYouTubeCookies(IReadOnlyList<SessionCookie> cookies) => OnUi(() => ApplyYouTubeCookies(cookies));
     Task<bool> IHost.OpenYouTubePage(bool again) => OnUi(() => OpenYouTubePage(again));
     Task<bool> IHost.SpotifySignIn(string authorizeUrl, Task<bool> completed) => OnUi(() => SpotifySignIn(authorizeUrl, completed));
     void IHost.ShowNowPlaying(SystemTrack? track, bool playing, long at) => OnUi(() => ShowNowPlaying(track, playing, at));
@@ -435,6 +437,42 @@ sealed class MainForm : Form, IHost
             Filter = "MusicKit private key (*.p8)|*.p8|All files (*.*)|*.*",
         };
         return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+    }
+
+    public string? PickCookieFile()
+    {
+        using var dialog = new OpenFileDialog
+        {
+            Title = "Choose your cookies.txt",
+            Filter = "Netscape cookies file (*.txt)|*.txt|All files (*.*)|*.*",
+        };
+        return dialog.ShowDialog(this) == DialogResult.OK ? dialog.FileName : null;
+    }
+
+    /// <summary>
+    /// Puts cookies from a cookies.txt or another browser (already narrowed to YouTube and Google by
+    /// the caller) into the WebView2 profile, keeps them for yt-dlp and reloads the hidden page.
+    /// </summary>
+    public async Task<bool> ApplyYouTubeCookies(IReadOnlyList<SessionCookie> cookies)
+    {
+        if (_web.CoreWebView2 is not { } core) return false;
+        foreach (var c in cookies)
+        {
+            if (!CookieAllowlist.Allowed(c.Domain)) continue;
+            try
+            {
+                var cookie = core.CookieManager.CreateCookie(c.Name, c.Value, c.Domain, c.Path);
+                cookie.IsSecure = c.Secure;
+                cookie.IsHttpOnly = c.HttpOnly;
+                if (c.Expires > 0) cookie.Expires = DateTimeOffset.FromUnixTimeSeconds(c.Expires).UtcDateTime;
+                core.CookieManager.AddOrUpdateCookie(cookie);
+            }
+            catch (Exception) { }
+        }
+        if (!await SaveYouTubeCookies(core)) return false;
+        // An open YouTube Music page picks the sign-in up on a fresh load.
+        if (_youtubePage != null) _ = OpenYouTubePage(again: true);
+        return true;
     }
 
     public void Quit() => BeginInvoke(Close);

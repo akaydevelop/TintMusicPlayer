@@ -1,6 +1,8 @@
 // An artist's profile, put together across Apple Music, Spotify, and YouTube Music.
+// The main service selected in Settings decides which catalog the page shows; when it
+// cannot provide the artist, YouTube Music stands in (never Apple Music unless it is the main).
 // Cross-platform matches are ALWAYS verified against overlapping songs or releases so two artists
-// who share a name (e.g. Japanese J-pop "Eve" vs. American rapper "Eve") are never mixed together.
+// who share a name (e.g., Japanese J-pop "Eve" vs. American rapper "Eve") are never mixed together.
 
 import * as apple from './apple.js';
 import * as youtube from './youtube.js';
@@ -10,43 +12,66 @@ import { prefs } from './prefs.js';
 
 const profiles = new Map();
 
+const SERVICES = ['apple', 'youtube', 'spotify'];
+const VALID_MAIN = ['apple', 'youtube', 'spotify', 'pc'];
+const SERVICE_NAME = { apple: 'Apple Music', youtube: 'YouTube Music', spotify: 'Spotify' };
+
+function resolveMain(ref) {
+  if (VALID_MAIN.includes(ref.main)) return ref.main;
+  if (VALID_MAIN.includes(prefs.mainService)) return prefs.mainService;
+  if (ref.youtube) return 'youtube';
+  if (ref.spotify) return 'spotify';
+  if (ref.apple) return 'apple';
+  return 'pc';
+}
+
+function serviceApi(key) {
+  if (key === 'apple') return {
+    settled: () => apple.settled(), ready: () => !!apple.instance(), load: apple.artistProfile,
+    findSong: apple.findSong, artistOfSong: apple.artistOfSong, findArtists: apple.findArtists,
+  };
+  if (key === 'youtube') return {
+    settled: () => youtube.settled(), ready: () => youtube.isReady(), load: youtube.artist,
+    findSong: youtube.findSong, artistOfSong: async (song) => song.artistId, findArtists: youtube.findArtists,
+  };
+  return {
+    settled: () => spotify.settled(), ready: () => spotify.isSignedIn(), load: spotify.artist,
+    findSong: spotify.findSong, artistOfSong: async (song) => song.artistId, findArtists: spotify.findArtists,
+  };
+}
+
 // Keep the recommendation's identity for verification. Choose the destination
 // when the card opens, including when the original profile came from cache.
 export function similarCard(item) {
-  const source = item.href.startsWith('#/artist/y/') ? 'y' : 'a';
+  const match = /^#\/artist\/([ysal])\//.exec(item.href || '');
+  const source = match ? match[1] : 'a';
   return { ...item, href: `#/artist/similar/${source}/${encodeURIComponent(item.id)}/${encodeURIComponent(item.title)}` };
 }
 
 export function similarProfile([source, id, name]) {
-  const anchor = source === 'y' ? { youtube: id } : { apple: id };
-  return profile({ ...anchor, name, main: prefs.mainService || (source === 'y' ? 'youtube' : 'apple') });
+  const anchor = source === 'y' ? { youtube: id } : source === 's' ? { spotify: id }
+    : source === 'a' ? { apple: id } : { name: name || id };
+  const main = VALID_MAIN.includes(prefs.mainService) ? prefs.mainService : undefined;
+  return profile({ ...anchor, name, main });
 }
 
 /** `ref` is { apple }, { youtube }, { spotify } (an artist id there) or { name } (an artist on this PC). */
 export async function profile(ref) {
-  if (ref.main === 'pc') {
-    const mine = text => compareText(text, ref.name) === 0;
-    return {
-      name: ref.name, genres: [], songs: [], sections: [], similar: [], from: {},
-      local: {
-        albums: local.albums.filter(a => mine(a.artist)),
-        songs: local.tracks.filter(t => mine(t.artist) || mine(t.albumArtist)),
-      },
-    };
-  }
-  await Promise.all([apple.settled(), ref.main === 'spotify' && spotify.settled(), ref.main === 'youtube' && youtube.settled()]);
-  const on = { apple: !!apple.instance(), youtube: youtube.isReady(), spotify: spotify.isSignedIn() };
-  if (ref.main) {
-    // Only the recommendation source and the selected catalog are needed.
-    for (const service of Object.keys(on)) {
-      if (!ref[service] && service !== ref.main) on[service] = false;
-    }
-    if (!on[ref.main]) throw new Error('Connect your main service in Settings to open this artist.');
-  }
-  const key = JSON.stringify([ref, on]);
+  const main = resolveMain(ref);
+  const resolvedRef = { ...ref, main };
+  const settles = [youtube.settled()];
+  if (main === 'apple' || !!ref.apple) settles.push(apple.settled());
+  if (main === 'spotify' || !!ref.spotify) settles.push(spotify.settled());
+  await Promise.all(settles);
+  const on = {
+    apple: (main === 'apple' || !!ref.apple) && serviceApi('apple').ready(),
+    youtube: serviceApi('youtube').ready(),
+    spotify: (main === 'spotify' || !!ref.spotify) && serviceApi('spotify').ready(),
+  };
+  const key = JSON.stringify([resolvedRef, on]);
   if (!profiles.has(key)) {
     if (profiles.size >= 20) profiles.delete(profiles.keys().next().value);
-    const made = build(ref, on);
+    const made = build(resolvedRef, on);
     made.catch(() => profiles.delete(key));
     profiles.set(key, made);
   }
@@ -134,98 +159,257 @@ async function resolveVerified({ name, seedSongs, anchorTitles, findSong, artist
   return null;
 }
 
-async function build(ref, { apple: appleOn, youtube: youtubeOn, spotify: spotifyOn }) {
-  let [fromApple, fromYouTube, fromSpotify] = await Promise.all([
-    ref.apple && appleOn ? apple.artistProfile(ref.apple) : null,
-    ref.youtube && youtubeOn ? youtube.artist(ref.youtube) : null,
-    ref.spotify && spotifyOn ? spotify.artist(ref.spotify) : null,
-  ]);
-  let primary = fromApple || fromSpotify || fromYouTube || null;
-  const name = primary?.title || ref.name || '';
-  if (!name) throw new Error(ref.apple ? (apple.isEnabled() ? 'Apple Music is not set up yet.' : 'Apple Music is turned off in Settings.') : ref.spotify ? 'Sign in to Spotify in Settings first.' : 'YouTube Music is off. Switch it on in Settings.');
-
-  // Local catalog for this artist name also helps verify identity when opened from a PC track.
-  const localMine = (text) => compareText(text, name) === 0;
-  const localAnchor = {
-    songs: local.tracks.filter((t) => localMine(t.artist) || localMine(t.albumArtist)),
-    albums: local.albums.filter((a) => localMine(a.artist)),
-  };
-  const anchorTitles = new Set([...catalogOf(primary), ...catalogOf(localAnchor)]);
-  const seedSongs = primary?.songs?.length ? primary.songs : localAnchor.songs;
-
-  // Enrich with secondary services in parallel, strictly verifying catalog identity!
-  const [resolvedApple, resolvedYouTube, resolvedSpotify] = await Promise.all([
-    !fromApple && appleOn && name ? resolveVerified({
-      name, seedSongs, anchorTitles,
-      findSong: apple.findSong, artistOfSong: apple.artistOfSong,
-      findArtists: apple.findArtists, loadProfile: apple.artistProfile,
-    }) : null,
-    !fromYouTube && youtubeOn && name ? resolveVerified({
-      name, seedSongs, anchorTitles,
-      findSong: youtube.findSong, artistOfSong: async (song) => song.artistId,
-      findArtists: youtube.findArtists, loadProfile: youtube.artist,
-    }) : null,
-    !fromSpotify && spotifyOn && name ? resolveVerified({
-      name, seedSongs, anchorTitles,
-      findSong: spotify.findSong, artistOfSong: async (song) => song.artistId,
-      findArtists: spotify.findArtists, loadProfile: spotify.artist,
-    }) : null,
-  ]);
-
-  fromApple ||= resolvedApple;
-  fromYouTube ||= resolvedYouTube;
-  fromSpotify ||= resolvedSpotify;
-
-  if (ref.main) {
-    primary = { apple: fromApple, spotify: fromSpotify, youtube: fromYouTube }[ref.main];
-    const service = { apple: 'Apple Music', spotify: 'Spotify', youtube: 'YouTube Music' }[ref.main];
-    if (!primary) throw new Error(`Couldn't match ${name} on ${service}. Check your connection or search for the artist there.`);
-  }
-
-  // YouTube's shelves, when Apple Music can't give the discography: releases, then similar artists.
-  const shelves = fromYouTube?.shelves || [];
-  const releases = shelves.filter((s) => s.items.every((item) => item.href.includes('#/album/')));
-  const similar = shelves.find((s) => s.items.every((item) => item.href.includes('#/artist/')))?.items || [];
-
-  const names = [name, fromApple?.title, fromSpotify?.title, fromYouTube?.title, ref.name].filter(Boolean);
-  const mine = (text) => names.some((n) => compareText(text, n) === 0);
-
-  // Prefer the service the artist page was opened from when picking top songs and discography.
-  const preferSpotify = ref.main === 'spotify' || (!!ref.spotify && !!fromSpotify);
-  const preferYouTube = !!ref.youtube && !!fromYouTube;
-  const songs = ref.main ? primary.songs : preferSpotify && fromSpotify.songs.length ? fromSpotify.songs
-    : preferYouTube && fromYouTube.songs.length ? fromYouTube.songs
-      : fromApple?.songs.length ? fromApple.songs
-        : fromSpotify?.songs.length ? fromSpotify.songs
-          : fromYouTube?.songs || [];
-  const sections = ref.main === 'youtube' ? releases.map(s => [s.title, s.items])
-    : preferSpotify
-    ? [['Albums', fromSpotify.albums], ['Singles & EPs', fromSpotify.singles]]
-    : fromApple
-      ? [['Albums', fromApple.albums], ['EPs', fromApple.eps], ['Singles', fromApple.singles],
-        ['Live albums', fromApple.live], ['Compilations', fromApple.compilations]]
-      : fromSpotify
-        ? [['Albums', fromSpotify.albums], ['Singles & EPs', fromSpotify.singles]]
-        : releases.map((s) => [s.title, s.items]);
-
+/** Local albums and songs by any of `names`. */
+function localForNames(names) {
+  const list = names.filter(Boolean);
+  const mine = (text) => list.some((name) => compareText(text, name) === 0);
   return {
-    // Found by the first of several names ("A & B"), the page is that artist's.
-    name: primary?.title || fromApple?.title || fromSpotify?.title || fromYouTube?.title || name,
-    art: primary?.art || fromApple?.art || fromSpotify?.art || fromYouTube?.art || null,
-    genres: fromApple?.genres?.length ? fromApple.genres : fromSpotify?.genres || [],
-    about: fromYouTube?.about || '',
-    aboutFrom: fromYouTube?.aboutFrom || null,
-    audience: fromYouTube?.audience || '',
-    subscribers: fromYouTube?.subscribers || '',
+    albums: local.albums.filter((a) => mine(a.artist)),
+    songs: local.tracks.filter((t) => mine(t.artist) || mine(t.albumArtist)),
+  };
+}
+
+/** YouTube shelves split into sections (album cards) and similar artists. */
+function youtubeParts(profile) {
+  const shelves = profile?.shelves || [];
+  const releases = shelves.filter((s) => (s.items || []).length
+    && s.items.every((item) => item.href?.includes('#/album/')));
+  const similar = shelves.find((s) => (s.items || []).length
+    && s.items.every((item) => item.href?.includes('#/artist/')))?.items || [];
+  return { sections: releases.map((s) => [s.title, s.items]), similar };
+}
+
+const appleSections = (p) => [
+  ['Albums', p.albums || []], ['EPs', p.eps || []], ['Singles', p.singles || []],
+  ['Live albums', p.live || []], ['Compilations', p.compilations || []],
+].filter(([, items]) => items.length);
+
+const spotifySections = (p) => [
+  ['Albums', p.albums || []], ['Singles & EPs', p.singles || []],
+].filter(([, items]) => items.length);
+
+async function findYouTube({ name, seedSongs, anchorTitles, on, anchorService, anchorProfile }) {
+  if (!on.youtube) return null;
+  if (anchorService === 'youtube' && anchorProfile) return anchorProfile;
+  if (!name) return null;
+  return resolveVerified({
+    name, seedSongs, anchorTitles,
+    findSong: youtube.findSong, artistOfSong: async (song) => song.artistId,
+    findArtists: youtube.findArtists, loadProfile: youtube.artist,
+  });
+}
+
+function youtubePage({ main, ytProfile, names, fallback, note }) {
+  const yt = youtubeParts(ytProfile);
+  const allNames = [ytProfile.title, ...names];
+  return {
+    name: ytProfile.title || names.find(Boolean) || '',
+    art: ytProfile.art || null,
+    genres: [],
+    about: ytProfile.about || '',
+    aboutFrom: ytProfile.aboutFrom || null,
+    audience: ytProfile.audience || '',
+    subscribers: ytProfile.subscribers || '',
+    songs: ytProfile.songs || [],
+    sections: yt.sections,
+    similar: yt.similar,
+    local: localForNames(allNames),
+    from: { youtube: true },
+    fallback: fallback ? 'youtube' : null,
+    unavailable: false,
+    note: note || null,
+    main,
+  };
+}
+
+function unavailablePage({ main, reason, on, names }) {
+  const list = names.filter(Boolean);
+  const youtubeOff = !on.youtube;
+  let note;
+  if (main === 'youtube') {
+    note = youtubeOff
+      ? 'YouTube Music is off. Switch it on in Settings to open this artist.'
+      : "This artist wasn't found on YouTube Music.";
+  } else if (main === 'pc') {
+    note = youtubeOff
+      ? 'Nothing by this artist on this PC, and YouTube Music is off.'
+      : 'Not found on this PC or YouTube Music.';
+  } else {
+    const label = SERVICE_NAME[main];
+    const mainPart = reason === 'off' ? `Not available on ${label}` : `Not found on ${label}`;
+    note = youtubeOff ? `${mainPart}, and YouTube Music is off.` : `${mainPart} or YouTube Music.`;
+  }
+  return {
+    name: list[0] || '',
+    art: null,
+    genres: [],
+    about: '',
+    aboutFrom: null,
+    audience: '',
+    subscribers: '',
+    songs: [],
+    sections: [],
+    similar: [],
+    local: localForNames(list),
+    from: {},
+    fallback: null,
+    unavailable: true,
+    note,
+    main,
+  };
+}
+
+async function youtubeFallback({ main, reason, name, ref, on, anchorProfile, anchorService }) {
+  const seedNames = [name, anchorProfile?.title, ref.name];
+  const localPart = localForNames(seedNames);
+  const displayName = seedNames.find(Boolean) || '';
+  const anchorTitles = new Set([...catalogOf(anchorProfile), ...catalogOf(localPart)]);
+  const seedSongs = anchorProfile?.songs?.length ? anchorProfile.songs : localPart.songs;
+  const ytProfile = await findYouTube({ name: displayName, seedSongs, anchorTitles, on, anchorService, anchorProfile });
+  if (ytProfile) {
+    const mainPart = main === 'pc' ? 'Nothing by this artist on this PC'
+      : reason === 'off' ? `Not available on ${SERVICE_NAME[main]}`
+        : `Not found on ${SERVICE_NAME[main]}`;
+    return youtubePage({
+      main, ytProfile, names: seedNames, fallback: true,
+      note: `${mainPart} — showing YouTube Music instead.`,
+    });
+  }
+  return unavailablePage({ main, reason, on, names: seedNames });
+}
+
+async function buildStreaming(main, primary, { ref, on, anchorProfile, anchorService }) {
+  const name = primary.title || ref.name || anchorProfile?.title || '';
+  const localPart = localForNames([name, primary.title, ref.name, anchorProfile?.title]);
+  let ytProfile = null;
+  if (main === 'youtube') {
+    ytProfile = primary;
+  } else {
+    ytProfile = await findYouTube({
+      name,
+      seedSongs: primary.songs?.length ? primary.songs : localPart.songs,
+      anchorTitles: new Set([...catalogOf(primary), ...catalogOf(localPart)]),
+      on, anchorService, anchorProfile: anchorService === 'youtube' ? anchorProfile : null,
+    });
+  }
+  const yt = youtubeParts(ytProfile);
+  let songs, sections, similar, genres, from, note = null;
+  if (main === 'apple') {
+    genres = primary.genres || [];
+    songs = primary.songs || [];
+    sections = appleSections(primary);
+    similar = primary.similar || [];
+    from = { apple: true, youtube: !!ytProfile };
+  } else if (main === 'spotify') {
+    genres = primary.genres || [];
+    songs = primary.songs || [];
+    sections = spotifySections(primary);
+    similar = yt.similar;
+    if (similar.length) note = 'Similar artists from YouTube Music.';
+    from = { spotify: true, youtube: !!ytProfile };
+  } else {
+    genres = [];
+    songs = ytProfile?.songs || [];
+    sections = yt.sections;
+    similar = yt.similar;
+    from = { youtube: true };
+  }
+  return {
+    name: primary.title || name,
+    art: primary.art || ytProfile?.art || null,
+    genres,
+    about: ytProfile?.about || '',
+    aboutFrom: ytProfile?.aboutFrom || null,
+    audience: ytProfile?.audience || '',
+    subscribers: ytProfile?.subscribers || '',
     songs,
     sections,
-    similar: ref.main === 'youtube' && similar.length ? similar : fromApple?.similar?.length ? fromApple.similar : similar,
-    local: {
-      albums: local.albums.filter((a) => mine(a.artist)),
-      songs: local.tracks.filter((t) => mine(t.artist) || mine(t.albumArtist)),
-    },
-    from: { apple: !!fromApple, youtube: !!fromYouTube, spotify: !!fromSpotify },
+    similar,
+    local: localPart,
+    from,
+    fallback: null,
+    unavailable: false,
+    note,
+    main,
   };
+}
+
+async function build(ref, on) {
+  const main = ref.main;
+  let mainProfile = null;
+  let anchorProfile = null;
+  let anchorService = null;
+
+  // The route's own artist id is the anchor; it seeds identity when the main service is another.
+  if (main !== 'pc' && ref[main] && on[main]) {
+    anchorService = main;
+    mainProfile = await quietly(serviceApi(main).load(ref[main]));
+    anchorProfile = mainProfile;
+  } else {
+    const order = main === 'pc' && ref.youtube && on.youtube ? ['youtube', ...SERVICES] : SERVICES;
+    const key = order.find((k) => ref[k] && on[k]);
+    if (key) {
+      anchorService = key;
+      anchorProfile = await quietly(serviceApi(key).load(ref[key]));
+    }
+  }
+
+  const name = anchorProfile?.title || ref.name || '';
+
+  if (main === 'pc') {
+    const localPart = localForNames([name]);
+    if (localPart.albums.length || localPart.songs.length) {
+      const ytProfile = await findYouTube({
+        name,
+        seedSongs: localPart.songs,
+        anchorTitles: new Set([...catalogOf(localPart), ...catalogOf(anchorProfile)]),
+        on, anchorService, anchorProfile,
+      });
+      const similar = youtubeParts(ytProfile).similar;
+      return {
+        name,
+        art: localPart.albums[0]?.art || localPart.songs[0]?.art || null,
+        genres: [],
+        about: '',
+        aboutFrom: null,
+        audience: '',
+        subscribers: '',
+        songs: [],
+        sections: [],
+        similar,
+        local: localPart,
+        from: {},
+        fallback: null,
+        unavailable: false,
+        note: similar.length ? 'Similar artists from YouTube Music.' : null,
+        main,
+      };
+    }
+    return youtubeFallback({ main, reason: 'pc', name, ref, on, anchorProfile, anchorService });
+  }
+
+  // The main service is not reached through the route's own id: resolve it by verified identity.
+  if (!mainProfile && on[main] && !ref[main] && name) {
+    const api = serviceApi(main);
+    const localPart = localForNames([name]);
+    mainProfile = await resolveVerified({
+      name,
+      seedSongs: anchorProfile?.songs?.length ? anchorProfile.songs : localPart.songs,
+      anchorTitles: new Set([...catalogOf(anchorProfile), ...catalogOf(localPart)]),
+      findSong: api.findSong, artistOfSong: api.artistOfSong,
+      findArtists: api.findArtists, loadProfile: api.load,
+    });
+  }
+
+  if (mainProfile) {
+    return buildStreaming(main, mainProfile, { ref, on, anchorProfile, anchorService });
+  }
+
+  const reason = !on[main] ? 'off' : 'missing';
+  if (main === 'youtube') {
+    return unavailablePage({ main, reason, on, names: [name, ref.name] });
+  }
+  return youtubeFallback({ main, reason, name, ref, on, anchorProfile, anchorService });
 }
 
 /** Where an artist page for the singer of `track` is. Songs from YouTube Music and Spotify know their artist's page. */
