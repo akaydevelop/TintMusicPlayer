@@ -6,13 +6,15 @@ namespace Tint;
 /// <summary>
 /// The desktop's own file dialogs and error boxes, through the small programs desktops ship for
 /// scripts: kdialog on KDE Plasma, zenity on GNOME and most others. When neither is installed
-/// Tint asks in its page instead (see ChromeHost), and reports errors on the terminal only.
+/// Tint asks in its page instead (see ChromeHost), and reports errors on the terminal, plus a
+/// desktop notification through notify-send when that is available.
 /// </summary>
 static class Dialogs
 {
     static readonly bool OnKde = (Environment.GetEnvironmentVariable("XDG_CURRENT_DESKTOP") ?? "").Contains("KDE", StringComparison.OrdinalIgnoreCase);
     static readonly string? Zenity = OperatingSystem.IsWindows() ? null : OnPath("zenity");
     static readonly string? Kdialog = OperatingSystem.IsWindows() ? null : OnPath("kdialog");
+    static readonly string? NotifySend = OperatingSystem.IsWindows() ? null : OnPath("notify-send");
 
     /// <summary>The program to use: the desktop's own first.</summary>
     static string? Tool => OnKde ? Kdialog ?? Zenity : Zenity ?? Kdialog;
@@ -40,6 +42,7 @@ static class Dialogs
         {
             if (Tool == Kdialog && Kdialog != null) Run(Kdialog, "--title", "Tint", "--error", message).Wait();
             else if (Zenity != null) Run(Zenity, "--error", "--title=Tint", "--width=420", "--text=" + message).Wait();
+            else if (NotifySend != null) Run(NotifySend, "--app-name=Tint", "--urgency=critical", "--icon=dialog-error", "Tint", message).Wait();
         }
         catch { }
     }

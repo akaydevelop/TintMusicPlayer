@@ -21,6 +21,19 @@ changed in Settings later. When the welcome changes, an update shows it once mor
 
 ### On Linux
 
+Tint needs a Chromium-family browser to show its window and run: Chromium, Google Chrome, Microsoft
+Edge, Brave or Vivaldi. Install one first, or let `install.sh` offer to install Chromium for you
+(with confirmation; it never installs anything without a yes):
+
+    Arch/CachyOS   sudo pacman -S --needed chromium
+    Debian/Ubuntu  sudo apt install chromium    # or chromium-browser
+    Fedora         sudo dnf install chromium
+    openSUSE       sudo zypper install chromium
+
+Chromium and Vivaldi are usually packaged without Widevine, so Apple Music plays previews only in
+them; Google Chrome (which has it) plays Apple Music's full songs. Local files and YouTube Music
+work in any of them. `TINT_BROWSER` picks a browser when several are installed.
+
     tools/linux/install.sh                   # builds and installs for this user (needs the .NET 10 SDK)
     tools/linux/install.sh --self-contained  # the same, bundling .NET so the runtime isn't needed
     tools/linux/install.sh --uninstall
@@ -33,10 +46,10 @@ program. It keeps the settings and library in `~/.local/share/Tint`; `--all` del
 with the sign-ins.
 
 Then start Tint from the app menu, or run `tint`. The window is an app window of Google Chrome,
-Microsoft Edge or Brave (whichever is installed; `TINT_BROWSER` picks one), with a profile of its
-own, so it never touches the browser you use. That browser is what plays Apple Music's full songs:
-they are protected with Widevine, which Chromium as most distributions package it lacks, so with
-Chromium alone Apple Music plays only previews. The media keys and the desktop's player controls
+Microsoft Edge, Brave, Vivaldi or Chromium (whichever is installed; `TINT_BROWSER` picks one), with
+a profile of its own, so it never touches the browser you use. That browser is what plays Apple
+Music's full songs: they are protected with Widevine, which Chromium and Vivaldi as most
+distributions package them lack, so with Chromium alone Apple Music plays only previews. The media keys and the desktop's player controls
 (MPRIS: GNOME's and KDE's media widgets, `playerctl`) come from the browser too. File dialogs use
 zenity or kdialog when either is installed. Discord's desktop app, including the Flatpak and Snap
 packages, is found the same way as on Windows.

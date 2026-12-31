@@ -82,8 +82,9 @@ sealed class ChromeHost : IHost
     public async Task Run()
     {
         var browser = Browser.Find() ?? throw new InvalidOperationException(
-            "Tint needs Google Chrome, Microsoft Edge or Brave to show its window and play Apple Music. None of them was found. " +
-            "Install one, or set TINT_BROWSER to the browser to use.");
+            "Tint needs Chromium, Google Chrome, Microsoft Edge, Brave or Vivaldi to show its window. None of them was found. " +
+            "Install one (Apple Music's full songs need Widevine, which Google Chrome has and Chromium/Vivaldi usually don't), " +
+            "or set TINT_BROWSER to the browser to use. install.sh can install Chromium for you; see the README's Linux section.");
         if (Browser.MayLackWidevine(browser))
             Console.Error.WriteLine($"Tint: using {browser}. Chromium is often packaged without Widevine, which Apple Music's full songs need; Google Chrome has it.");
 
