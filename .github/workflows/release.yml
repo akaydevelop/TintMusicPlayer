@@ -159,6 +159,19 @@ jobs:
             AppDir/usr/share/icons/hicolor/256x256/apps appimage
           # wwwroot stays next to the binary so Paths.WebRoot (AppContext.BaseDirectory/wwwroot) works.
           cp -a staging/Tint staging/wwwroot AppDir/usr/bin/
+          # Copy every native library staged next to Tint (notably libe_sqlite3.so for Microsoft.Data.Sqlite).
+          shopt -s nullglob
+          for lib in staging/*.so; do
+            cp -a "$lib" AppDir/usr/bin/
+            chmod 0755 "AppDir/usr/bin/$(basename "$lib")"
+          done
+          # Fail the build if SQLite or any staged native library is missing from the AppDir.
+          test -f staging/libe_sqlite3.so
+          test -f AppDir/usr/bin/libe_sqlite3.so
+          for lib in staging/*.so; do
+            test -f "AppDir/usr/bin/$(basename "$lib")"
+          done
+          shopt -u nullglob
           chmod +x AppDir/usr/bin/Tint
           cp assets/tint.png AppDir/tint.png
           cp assets/tint.png AppDir/usr/share/icons/hicolor/256x256/apps/tint.png
