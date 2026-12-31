@@ -51,6 +51,13 @@ To remove Tint later, run `~/.local/opt/tint/uninstall.sh`, which `install.sh` l
 program. It keeps the settings and library in `~/.local/share/Tint`; `--all` deletes those too,
 with the sign-ins.
 
+On Wayland desktops that also provide XWayland (KDE Plasma Wayland, GNOME Wayland with XWayland
+enabled), Tint starts its browser on X11 (`--ozone-platform=x11`) by default, so the window carries
+`WM_CLASS=Tint`: KDE matches it to Tint's desktop entry and shows and groups it under Tint's icon
+instead of Chromium's. Where XWayland is absent (`DISPLAY` unset), it stays on native Wayland. Set
+`TINT_OZONE_PLATFORM=wayland` to opt out and use native Wayland, or `TINT_OZONE_PLATFORM=x11` to
+force X11 when `DISPLAY` is set. The installed binary, `.tar.gz` and AppImage all inherit this.
+
 Then start Tint from the app menu, or run `tint`. The window is an app window of Google Chrome,
 Microsoft Edge, Brave, Vivaldi or Chromium (whichever is installed; `TINT_BROWSER` picks one), with
 a profile of its own, so it never touches the browser you use. That browser is what plays Apple

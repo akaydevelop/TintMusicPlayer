@@ -50,6 +50,31 @@ static class Browser
             .Select(folder => { try { return Path.Combine(folder, file); } catch { return ""; } })
             .FirstOrDefault(File.Exists);
 
+    /// <summary>
+    /// Platform flags for the browser's window. On Linux Wayland desktops that also offer
+    /// XWayland (<c>WAYLAND_DISPLAY</c> and <c>DISPLAY</c> both set), X11 is chosen so the window
+    /// gets an X11 <c>WM_CLASS=Tint</c>, which KDE matches to Tint's desktop entry and keeps apart
+    /// from ordinary Chromium windows. Without <c>DISPLAY</c> it stays on native Wayland.
+    /// <c>TINT_OZONE_PLATFORM=wayland</c> opts out, <c>TINT_OZONE_PLATFORM=x11</c> forces X11 when
+    /// <c>DISPLAY</c> is set, and anything else (including unset) means auto. Windows is untouched.
+    /// </summary>
+    public static string[] OzoneArguments(bool windows, string? waylandDisplay, string? display, string? preference)
+    {
+        if (windows) return [];
+        var choice = preference?.Trim().ToLowerInvariant();
+        if (choice == "wayland") return [];
+        var hasDisplay = !string.IsNullOrWhiteSpace(display);
+        if (choice == "x11") return hasDisplay ? ["--ozone-platform=x11"] : [];
+        var hasWayland = !string.IsNullOrWhiteSpace(waylandDisplay);
+        return hasWayland && hasDisplay ? ["--ozone-platform=x11"] : [];
+    }
+
+    static string[] OzoneArguments() => OzoneArguments(
+        OperatingSystem.IsWindows(),
+        Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"),
+        Environment.GetEnvironmentVariable("DISPLAY"),
+        Environment.GetEnvironmentVariable("TINT_OZONE_PLATFORM"));
+
     /// <summary>Where the window should open, and how big; null lets the browser choose.</summary>
     public sealed record Placement(int Left, int Top, int Width, int Height);
 
@@ -80,6 +105,7 @@ static class Browser
             "--class=Tint",
             "--app=" + firstPage,
         };
+        arguments.AddRange(OzoneArguments());
         if (placement != null)
         {
             arguments.Add($"--window-size={placement.Width},{placement.Height}");
@@ -98,6 +124,7 @@ static class Browser
     {
         Directory.CreateDirectory(profile);
         var start = new ProcessStartInfo(browser) { UseShellExecute = false };
+        foreach (var argument in OzoneArguments()) start.ArgumentList.Add(argument);
         foreach (var argument in new[]
         {
             "--user-data-dir=" + profile,
