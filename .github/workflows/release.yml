@@ -1,0 +1,221 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows x64 (build, test)
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Tint.csproj | head -n 1)
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [[ "$tag_version" != "$version" ]]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match <Version>${version}</Version> in Tint.csproj."
+              exit 1
+            fi
+            version="$tag_version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building Tint ${version} (${GITHUB_REF_NAME:-manual})"
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Windows app (C#)
+        shell: bash
+        run: |
+          set -euo pipefail
+          dotnet build Tint.csproj -f net10.0-windows -c Release -nologo
+
+      - name: Run Node tests
+        shell: bash
+        run: |
+          set -euo pipefail
+          node --test tools/*.test.mjs
+
+      - name: Publish Windows x64 (single-file)
+        shell: bash
+        run: |
+          set -euo pipefail
+          rm -rf staging
+          # Same flags as tools/publish.ps1: framework-dependent single file.
+          dotnet publish Tint.csproj -f net10.0-windows -c Release -r win-x64 --self-contained false \
+            -p:PublishSingleFile=true -p:DebugType=none -o staging -nologo -v q
+          rm -f staging/*.xml
+          rm -rf staging/runtimes
+          test -f staging/Tint.exe
+          test -f staging/WebView2Loader.dll
+          test -d staging/wwwroot
+          ls -la staging
+
+      - name: Upload Windows x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tint-${{ steps.version.outputs.version }}-win-x64
+          path: staging
+          if-no-files-found: error
+          retention-days: 7
+
+  linux:
+    name: Linux x64 (build, test)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          set -euo pipefail
+          version=$(sed -n 's:.*<Version>\(.*\)</Version>.*:\1:p' Tint.csproj | head -n 1)
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            tag_version="${GITHUB_REF_NAME#v}"
+            if [[ "$tag_version" != "$version" ]]; then
+              echo "::error::Tag ${GITHUB_REF_NAME} does not match <Version>${version}</Version> in Tint.csproj."
+              exit 1
+            fi
+            version="$tag_version"
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "Building Tint ${version} (${GITHUB_REF_NAME:-manual})"
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Linux app (C#)
+        run: |
+          set -euo pipefail
+          dotnet build Tint.csproj -f net10.0 -c Release -nologo
+
+      - name: Run Node tests
+        run: |
+          set -euo pipefail
+          node --test tools/*.test.mjs
+
+      - name: Publish Linux x64 (self-contained single-file)
+        run: |
+          set -euo pipefail
+          rm -rf staging
+          # Same flags as tools/linux/install.sh --self-contained.
+          dotnet publish Tint.csproj -f net10.0 -c Release -r linux-x64 --self-contained true \
+            -p:PublishSingleFile=true -p:DebugType=none -o staging -nologo -v q
+          test -x staging/Tint
+          test -d staging/wwwroot
+          ls -la staging
+
+      - name: Upload Linux x64 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Tint-${{ steps.version.outputs.version }}-linux-x64
+          path: staging
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Package and publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, linux]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Resolve version
+        id: version
+        run: |
+          set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      - name: Download Windows x64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Tint-${{ steps.version.outputs.version }}-win-x64
+          path: pkg/Tint-${{ steps.version.outputs.version }}-win-x64
+
+      - name: Download Linux x64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: Tint-${{ steps.version.outputs.version }}-linux-x64
+          path: pkg/Tint-${{ steps.version.outputs.version }}-linux-x64
+
+      - name: Assemble packages and checksums
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          win="pkg/Tint-${VERSION}-win-x64"
+          lin="pkg/Tint-${VERSION}-linux-x64"
+          test -f "$win/Tint.exe"
+          test -f "$win/WebView2Loader.dll"
+          test -f "$win/wwwroot/index.html"
+          test -f "$lin/Tint"
+          test -f "$lin/wwwroot/index.html"
+
+          # Release layout matches the existing packages: one top-level folder per package,
+          # and on Linux the installer scripts and icon sit next to Tint and wwwroot.
+          cp tools/linux/install.sh tools/linux/uninstall.sh "$lin/"
+          cp assets/tint.png "$lin/tint.png"
+          chmod +x "$lin/Tint" "$lin/install.sh" "$lin/uninstall.sh"
+
+          mkdir -p release-assets
+          (cd pkg && python3 -m zipfile -c "../release-assets/Tint-${VERSION}-win-x64.zip" "Tint-${VERSION}-win-x64")
+          tar -czf "release-assets/Tint-${VERSION}-linux-x64.tar.gz" -C pkg "Tint-${VERSION}-linux-x64"
+          (cd release-assets && sha256sum "Tint-${VERSION}-win-x64.zip" "Tint-${VERSION}-linux-x64.tar.gz" > SHA256SUMS)
+          ls -la release-assets
+          cat release-assets/SHA256SUMS
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "${assets[@]}" --clobber
+          else
+            args=(--verify-tag --title "Tint ${VERSION}" --generate-notes)
+            case "$VERSION" in
+              0.*) args+=(--prerelease) ;;
+            esac
+            gh release create "$TAG" "${args[@]}" "${assets[@]}"
+          fi
